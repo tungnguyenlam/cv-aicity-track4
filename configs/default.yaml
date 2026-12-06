@@ -1,0 +1,16 @@
+project:
+  name: cv-aicity-track4
+  seed: 42
+
+paths:
+  local_data_dir: ./data/AICityChallengeTrack4
+  drive_data_dir: /content/drive/MyDrive/05_SharedResources/AICityChallengeTrack4
+  colab_nvme_dir: /content/data/AICityChallengeTrack4
+  kaggle_input_dir: /kaggle/input/aicity-track4-mini
+  checkpoint_dir: ./runs/checkpoints
+
+training:
+  batch_size: 8
+  num_workers: 4
+  epochs: 10
+  lr: 1.0e-4

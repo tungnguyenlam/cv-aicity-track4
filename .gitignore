@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Data, checkpoints, and outputs
+data/
+runs/
+checkpoints/
+outputs/
+*.pt
+*.pth
+*.onnx
+*.ckpt
+*.mp4
+*.avi
+*.mkv
+*.zip
+*.tar
+*.tar.gz
+
+# Secrets & OS
+.env
+.env.*
+.DS_Store
