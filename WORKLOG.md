@@ -1,0 +1,110 @@
+# Worklog
+
+## 2026-12-07 - Repo worklog rule, CLAUDE.md symlink, and Kaggle GPU setup
+- Added `## Worklog` rule to `AGENTS.md` (adapted metrics to mAP/R@1/VRAM/latency) and symlinked `CLAUDE.md -> AGENTS.md`.
+- Repaired local Kaggle CLI via `uv tool install --force --with six kaggle` (`kaggle==2.2.5`); verified auth (`tungnguyenlam`, `~/.kaggle/access_token`).
+- Audited Google Drive Track 4 dataset IDs (75 `train_webp` shards, `annotation/train`, `name-masked_test-set`) and confirmed Dual-T4 batch dispatch works via `kaggle-dispatch`.
+
+## 2026-12-07 - Exp 1: PAB metadata, redundancy & truncation audit (3 shards + real test)
+- Run: `exp1_metadata_audit` (`scripts/exp1_metadata_audit.py`), full report in `runs/exp1_metadata_audit/report.json`.
+- Scope: 3 train JSONL shards (`imgs_0..2`, 40,728 rows; projected 1,018,200 rows across 75 shards) + 1,978 real test queries (`query_text.json`).
+- Key findings:
+  - **64-token truncation trap:** Train captions avg 50.3 words (~42.19% est. >64 tok); test queries avg 47.7 words (~35.49% est. >64 tok). Rules in truncation-aware routing / chunked text encoding for SigLIP2 + Stage-2 VLM reranking.
+  - **No pre-packaged `hard_i`/`hard_c` columns:** JSONL has only `{image, caption, image_id, scene, normal|anomaly}` (`goal` 37.14%, `full` 34.40%, `wentwrong` 28.46%). Intra-shard `goal/{n}` vs `full/{n}` same-scene rate is only 3.71%. Rules out index-paired counterfactuals; rules in embedding-mined same-appearance/different-action counterfactuals.
+  - **Head skew & diffusion redundancy:** `"falling"` = 10,083/40,728 rows (24.8% total, 39.4% anomalies); 4,760 unique action strings (2,558 singletons). Only 16,620 unique `(subdir, idx)` prompt slots across 3 shards (~50-61x re-generations across 75 shards). Strongly validates Action-Stratified Core-Set Curation.
+  - **Real test linguistic rewrites:** 11 perturbation styles in `change` (`all`: 498, `word2`: 267, `word`: 257, `order`: 250, `order2`: 236, etc.).
+- Dispatched Exp 1B (10 shards + exact SigLIP2 tokenizer) + Exp 2A/2B + Exp 3 to Kaggle Dual-T4 (`tungnguyenlam/ortho-cas-exp2-exp3-audit`).
+
+## 2026-12-07 - Kaggle GPU block & local Apple M4 MPS pivot
+
+- **Decision:** Pivot Exp 1B, Exp 2A, and Exp 3 execution from Kaggle Dual-T4 to local Apple M4 (`mps`, `bfloat16`); defer Exp 2B (full 36,773 real test gallery encoding) until GPU access is restored.
+- **Root cause:** Kaggle kernels (`tungnguyenlam/ortho-cas-exp2-exp3-audit`, `ortho-cas-t4-hw-bench`) failed with outbound internet disabled (`ExtServers: [192.0.2.1]`) and `"gpus": []` even with `enable_gpu: true` + `NvidiaTeslaT4` (account likely needs phone verification), plus intermittent `api.kaggle.com` timeouts.
+- **Hardware constraint:** Local M4 MPS encodes `siglip2-so400m-patch14-384` at `3.1 img/s` (`~3.3 h` for 36,773 test images), so full real-test gallery encoding is skipped locally.
+- **Data/models cached locally:** `imgs_0..9.json`, `imgs_0.zip` (`data/audit/imgs_0_extracted`), `gallery.zip`, `google/siglip2-so400m-patch14-384`, `Qwen/Qwen3-VL-Reranker-2B`, `Qwen/Qwen3-VL-2B-Instruct`.
+
+## 2026-12-07 - Exp 1B: 10-shard PAB metadata & exact SigLIP2 tokenizer audit
+
+- **Run:** `scripts/local_mps_exp1b_exp2a.py` (`run_exp1b`) -> `runs/exp2_siglip2_audit/exp1b_report.json`.
+- **Scale & redundancy (10 shards):** `135,490` rows (`avg 13,549/shard`, projected `1,016,175` across 75 shards); split `goal=50,341 / wentwrong=38,558 / full=46,591`; `18,295` unique prompt slots (`7.41` gens/slot in 10 shards, projected `55.5` gens/slot in 75 shards); `8,270` unique actions, `1,512` scenes, `24,288` action×scene strata.
+- **Class skew:** `Falling` = `24.72%` of all rows and `39.34%` of anomaly rows -> mandates action×scene stratified sampling + `Falling` cap.
+- **Counterfactual structure:** `34,812` `goal`↔`full` shared-idx pairs have `99.89%` different action but only `3.69%` same scene -> rules out filename-ID pairing as counterfactual mining; must mine counterfactuals via visual embeddings.
+- **Exact SigLIP2 tokenization (`max_len=64`):** Train `33.38%` >64 tok (`13.06%` >77, mean `59.2`, p90 `81`, max `133`); Test (`n=1,978`) `31.95%` >64 tok (`11.27%` >77, mean `58.86`, p90 `79`, max `127`) -> rules out single-pass 64-tok text encoding without multi-chunk/head-tail fusion or long-context Stage-2.
+
+## 2026-12-07 - Exp 2A: Zero-shot SigLIP2-SO400M-384 audit (3k imgs_0 gallery, 1k queries)
+
+- **Run:** `scripts/local_mps_exp1b_exp2a.py` (`mps`) -> `runs/exp2_siglip2_audit/exp2a_report.json`, `runs/exp2_siglip2_audit/exp3_routed_cases.json`.
+- **Throughput:** `3.1 img/s` (`957.1 s` for 3k gallery), `18.18 s` for 1k queries, `8.6 ms` matmul search.
+- **Overall metrics (`n=1,000`):** `R@1=77.6%`, `R@5=94.8%`, `R@10=97.5%`, `R@12=98.5%`, `R@50=99.7%`, `mAP_MRR=85.14%` (normal `78.4%` vs anomaly `76.8%`).
+- **64-tok truncation impact:** `short (<=64, n=672)` `R@1=81.70%` / `mAP=87.85%` vs `truncated (>64, n=328)` `R@1=69.21%` / `mAP=79.59%` (**-12.49 pp R@1**), while `R@12` stays `98.48%` -> proves Stage-1 retrieves GT into Top-12 even when truncated.
+- **Failure taxonomy (224 R@1 misses):** `93.3%` (`209/224`) recoverable in Top-12; `82.59%` wrong action, `50.89%` normal↔anomaly flip, `62.05%` high visual sim `>=0.70` with wrong action, `37.95%` same scene + diff action.
+- **Margin routing calibration:** `p60-p100` already hit `99.0–99.5%` R@1; routing `bottom_35%` (`m<=0.01799`) captures `81.7%` of all R@1 errors (`bottom_40%`: `86.16%`, `bottom_50%`: `94.2%`).
+- **Embedding counterfactual mining (`imgs_0`):** `86.23%` (`2,587/3,000`) images have a diff-action visual NN with cosine sim `>=0.75` (mean `0.8199`, p90 `0.8985`, `38.9%` same scene) -> validates visual-embedding counterfactual mining.
+
+## 2026-12-07 - Exp 3: Stage-2 Qwen3-VL-Reranker-2B vs Pass 2B Visual Duel (60 routed queries)
+
+- **Run:** `scripts/local_mps_exp3_duel.py` (`mps`, `bfloat16`, Top-10 candidates from Exp 2A) -> `runs/exp3_qwen3_2b_audit/report.json`.
+- **Pass 2A (`Qwen/Qwen3-VL-Reranker-2B`, `739.9 ms/pass`, `0 NaN`):** Boosts Stage-1 `R@1: 30.0% -> 100.0%` (`mAP: 56.31% -> 100.0%`, `42 fixes`, `0 regressions`); completely erases truncation penalty (`34.48% -> 100.0%`, `n=29`). Blend sweep prefers pure Reranker (`w2a=1.00`: `100.0%` vs `0.80`: `98.33%`, `0.65`: `93.33%`, `0.50`: `90.0%`).
+- **Pass 2B (`Qwen/Qwen3-VL-2B-Instruct` side-by-side duel on Top-2, `1017.0 ms/pass`, `0 NaN`):** On Reranker-2B Top-2 (`100.0%` base), unconditional 2-pass debiased duel regresses to `93.33%` (`1-pass`: `98.33%`, `bottom40% ties`: `96.67%`, `hybrid confident flip`: `98.33%`).
+- **Caveat & decision:** `100.0%` is a synthetic 3k-gallery proxy upper bound (1-to-1 exact captions, no real CCTV domain shift), not expected verbatim on 36.7k real PAB. Still, it **rules in** `Qwen3-VL-Reranker-2B` as primary Stage-2 and **rules out** unconditional Pass 2B Visual Duel (adds ~2s/query + regressions); simplify proposal Stage-2 to uncertainty-routed `Qwen3-VL-Reranker-2B` (or gate Pass 2B strictly on low Reranker margin).
+
+## 2026-12-07 - Exp 2C: Zero-training Stage-1 long-query fusion & Action×Scene core-set curve
+
+- **Run:** `scripts/local_lowram_exp2c_text_and_coreset.py` (local M4 MPS text-only `bs=16`, peak footprint `2.75 GB`, `0 swaps`, reusing `imgs0_3k_siglip2_embs.npy`) -> `runs/exp2_siglip2_audit/exp2c_text_fusion_and_coreset.json`.
+- **Stage-1 long-query ablation (`n=1,000`, `328` truncated `>64 tok`):**
+  - `baseline_64`: Overall `R@1=77.60% / R@12=98.50% / mAP=85.14%`; Trunc `>64`: `R@1=69.21% / R@12=98.48% / mAP=79.59%`.
+  - **Rules out naive `two_chunk_50_50` (`[0:64]+[64:128]`):** regresses Trunc `>64` to `R@1=64.02%` (**-5.19 pp**, Overall `75.90%`) because short noisy tail stubs dilute the head.
+  - **Rules in `sentence_window_score_mean_max` (`0.7*mean + 0.3*max` over `<=64`-tok sentence windows):** boosts Trunc `>64` to `R@1=73.48%` (**+4.27 pp**), `R@12=99.09%` (**+0.61 pp**), `mAP=82.51%` (**+2.92 pp**); Overall `R@1=79.00%` (**+1.40 pp**), `R@12=98.70%`, `mAP=86.10%` at zero training cost.
+  - Runner-up (single-vector, zero extra matmul): `sliding_head_tail_75_25` (`0.75*[0:64] + 0.25*[last 64]`) lifts Trunc `>64` to `R@1=73.17%` (**+3.96 pp**), Overall `R@1=78.90%` (**+1.30 pp**).
+- **Real-test `change` × truncation (`n=1,978`):** `narrative` `69.12%` `>64 tok` (`p90=118`), `formal` `63.64%`, `spoken` `52.87%`, `word` `44.75%`; `order`+`order2` = `24.57%` (`486` queries, `28.8–31.6%` truncated).
+- **Core-set curve (10-shard `135,490` -> 75-shard projection):** `200k` budget (`80.32%` reduction from `1.016M`) retains **100.0%** unique actions (`8,270`) and **100.0%** unique `(action, scene)` strata (`24,288`), cutting `Falling` from `24.72%` to `2.37%` (`150k` / `85.24%` reduction retains `99.46%` actions, `82.35%` strata).
+
+## 2026-12-07 - Exp 2B: Real PAB2026 test-set audit on Colab Free T4 (36,773 gallery / 1,978 queries)
+
+- **Run:** `scripts/colab_exp2b_real_test.py` via Hydrogen on Colab Free `Tesla T4` (`--auth adc`, `torch.float16`, `0 NaN`, session stopped cleanly) -> `runs/exp2_siglip2_audit/exp2b_real_test_report.json`, `real_gallery_siglip2_embs.npy` (`84.72 MB`), `real_test_top12_candidates.json`.
+- **Throughput & latency:** `36,773` images encoded in `2112.7 s` (`17.4 img/s`, **5.6× faster** than M4 MPS `3.1 img/s`); full `1,978 × 36,773` matmul search `1.57–1.96 s` (`<1.0 ms/query`).
+- **Real-domain margin collapse (`standard_64tok`):** `p10=0.00099 / p25=0.00273 / p35=0.00409 / p50=0.00653 / p75=0.01321 / p90=0.02366` — **4.6× tighter** than synthetic 3k `Exp 2A` (`p50~0.030`) -> **rules out fixed synthetic margin thresholds**; mandates **batch-quantile uncertainty routing**.
+- **Severe real-test hubness/collisions (`standard_64tok`):** only `1,640` unique Top-1 images across `1,978` queries; **597 queries (`30.18%`)** collide on identical Top-1, **951 (`48.08%`)** have Top-1 inside another query's Top-2 -> motivates Stage-1 Dual-Softmax/QB-Norm hubness suppression + Stage-2 VLM reranking.
+- **Long-query real-test shift (`632` queries `>64 tok` = `31.95%`):**
+  - `two_chunk_128tok` (50/50) shrinks margin across all quantiles (`p50: 0.00653 -> 0.00601`) and flips `66.3%` (`419/632`) Top-1 -> corroborates Exp 2C dilution regression.
+  - `sliding_head_tail_64` (60/40) widens margin across all quantiles (`p50: 0.00653 -> 0.00677`, `p90: 0.02366 -> 0.02441`) and flips `41.46%` (`262/632`) Top-1.
+
+## 2026-12-07 - Drafted 2-page ORTHO-CAS proposal & Vietnamese concept guide
+- Authored submission-ready 2-page English proposal (`docs/proposal_ortho_cas.md`) incorporating all verified Exp 1–3 audit refinements (Action×Scene 150k–200k core-set, visual embedding-mined counterfactuals, `sentence_window_score_mean_max` / `sliding_head_tail` long-query fusion, Stage-1 QB-Norm/Dual-Softmax hubness suppression, batch-quantile routing for 4.6× real margin collapse, `Qwen3-VL-Reranker-2B` primary Stage-2 with unconditional Pass 2B dropped, and dual-protocol `CH-SIA` evaluation).
+- Authored comprehensive Vietnamese concept/keyword walkthrough and defense Q&A (`docs/proposal_guide_vi.md`).
+
+## 2026-12-07 - Exp 2D (Hubness + CH-SIA) & Detailed Implementation Plan
+- **Run:** `scripts/local_exp2d_hubness_and_chsia.py` (local M4 MPS text-only, `169s`) -> `runs/exp2_siglip2_audit/exp2d_hubness_and_chsia.json`.
+- **Synthetic 3k (labeled, zero-training):** `B0` `R@1=77.60% / mAP=85.14%` -> `B1` `79.00% / 86.10%` -> **Streaming `B1+QB_CSLS(k=10,a=0.5)`** `R@1=86.80% (+7.80 pp) / mAP=91.79% (+5.69 pp)` (coll `16.4% -> 8.5%`) -> **Batch `B1+DSL(t=0.02)`** `88.60% / 92.83%` (coll `2.2%`) -> **`B1+QB_CSLS+CH-SIA`** `89.00% / 92.95%` (`64 ms` CPU, `0%` coll).
+- **Real PAB2026 (36,773 × 1,978):** `B1_sent_window` raises collisions `30.18% -> 34.83%`; streaming `QB_CSLS(a=0.5)` cuts collisions to `23.46%` (`38.0%` Top-1 flip); batch `DSL(t=0.02)` cuts to `9.45%` (`58.3%` flip); `CH-SIA` solves 100% unique Top-1 in `1.18–1.29 s` CPU. High real flip rate mandates sweeping `alpha`/`t` on labeled `PAB2025` + `PAB2026` eval server.
+- **Decision & Plan:** Authored `docs/implementation_plan.md` targeting Colab Pro L4 (24 GB) / A100 (40 GB) (`599.23` CU verified via `colab usage`) + HF Hub mirroring + 3-tier eval (`val_syn_18x`, `PAB2025` real GT, `PAB2026` eval server) + `src/` architecture and Phase 0–5 go/no-go gates. Delegated Phase 0A (eval harness + `B0` submission) and Phase 0C (Colab L4 VRAM + real-test reranker check) to Gemini 4 Hydrogen (High).
+
+## 2026-12-07 - Phase 0A complete: Eval harness, repo fixes & B0 submission verified
+- Fixed mistaken `README.md` citation (`2412.00692` -> `2411.17776`) and updated `requirements.txt` with full training/reranking dependencies.
+- Verified AI City 2026 Track 4 `answer.txt` schema against `aiclub-uit/aicity2026-track4`: `1,978` lines matching `query_index.txt`, `10` space-separated bare gallery stems/line (no `gallery/` or `.jpg`), packed at root of `answer.zip`.
+- Implemented `src/eval/metrics.py` (single + multi-positive mAP/R@k/collision/margins) and `src/eval/submission.py` + `tests/test_eval.py` (`5 passed`).
+- Generated & validated `runs/b0_frozen_siglip2/answer.zip` (`1,978/1,978` lines, `0` errors, ready for eval server smoke-test) and recorded PAB2025 OneDrive/Baidu download links from `Shuyu-XJTU/CMP`.
+
+## 2026-12-07 - Phase 0C script ready; Colab Pro L4/A100/G4 transient 503
+- Implemented and locally syntax/selection-verified `scripts/colab_l4_preflight_check.py` (Part 1: `WiSE-Ortho-DoRA` BF16 5-step VRAM/throughput benchmark across `bs={16,32}` × `grad_ckpt={False,True}`; Part 2: `Qwen3-VL-Reranker-2B` BF16 over 30 hard real PAB2026 queries = 360 passes with selective `gallery.zip` extraction).
+- **Operational block:** Colab Pro `L4`, `A100`, `G4` currently return `HTTP 503 Service Unavailable` on `/tun/m/assign` (`T4` and `CPU` provision immediately; `0` active sessions, `599.23` CU untouched). Retry `L4` once Colab capacity recovers.
+
+## 2026-12-07 - Phase 1A complete: src/retrieval & src/assignment core modules
+- Implemented `src/retrieval/` (`long_query.py`, `hubness.py`, `search.py`) and `src/assignment/` (`calibration.py` per-source `PlattCalibrator`, `chsia.py` entropy-weighted soft-injective `solve_chsia`).
+- Verified `tests/test_retrieval_and_chsia.py` + `tests/test_eval.py`: `12 passed in 0.51s`.
+
+## 2026-12-07 - Phase 1B complete: Core-set curation, zero-leakage val split & tar packer
+- Implemented `src/data/coreset.py`, `src/data/pack_tar.py`, and `tests/test_coreset.py` (`4 passed in 3.16s` on real 10 local shards + `imgs_0.zip`).
+- **Key data discoveries caught & fixed:**
+  - **Prompt-slot saturation:** 2 shards (`imgs_8..9`) alone cover `15,655/18,295` global prompt slots; naive full-shard slot stripping destroys >93% of train rows. Added stratified `val_slot_ratio` (default `0.40`, or `0.25–0.30` across 5 val shards) guaranteeing `0` slot overlap while preserving `train_rows_kept=68,073` / `val_rows_kept=10,788` on 10 shards (`100%` action & stratum retention, `falling=2.42% <= 10%`, exact `18.6:1` val ratio).
+  - **JSONL vs zip mismatch:** JSONL points to `.jpg` while zips store `.webp`; `pack_tar.py` resolves via `(subdir, idx)` and packs directly from zip (`50/50` packed, `0` missing, zero full-disk unzip).
+  - **`.gitignore` bug:** Fixed `data/` -> `/data/` so `src/data/` is tracked by git.
+
+## 2026-12-07 - Phase 0C complete (T4 FP16 fallback): WiSE-Ortho-DoRA VRAM & real PAB2026 2B reranker verified
+- **Run:** `scripts/colab_l4_preflight_check.py` on Colab `Tesla T4` (`14.56 GB`, `float16`, after `L4` returned `503`; cost `0.11 CU`, `599.12 CU` remaining, `0` active sessions) -> `runs/phase0_l4_preflight/report_t4_fp16.json`.
+- **Part 1 (`WiSE-Ortho-DoRA` 5-step training, T4 FP16 + `GradScaler(init_scale=256.0)`):**
+  - `bs=8, grad_ckpt=False`: `6.49 GB` VRAM, `1.64 s/step`, `0 NaN`; `bs=8, grad_ckpt=True`: `3.28 GB`, `2.15 s/step`, `0 NaN`.
+  - `bs=16, grad_ckpt=True` (32 imgs/step incl. counterfactuals): **`4.31 GB` VRAM**, `4.26 s/step`, **`0 NaN`** (`bs=16, grad_ckpt=False` fits clean T4 at `11.12 GB`, `3.07 s/step`).
+  - **FP16 stability rule:** Default `init_scale=65536.0` caused step-0/1 overflow (`150` NaNs); `init_scale=256.0` + fp32 trainable weights gives `0 NaN` / `0` skipped steps -> proves T4 is a fully viable fallback if L4 hits `503`.
+- **Part 2 (`Qwen3-VL-Reranker-2B` FP16 on 30 hard real PAB2026 queries × Top-12 = 360 passes):**
+  - Peak VRAM **`4.01 GB`**, **`94.22 ms/pass`** (`0 NaN`) -> projected full **7,800 passes = `12.25 min` on a single T4** (~5–6 min on L4).
+  - Flips **`80.0%` (`24/30`)** of hard real Top-1s (`low_margin: 9/10`, `truncated_narrative_formal: 7/10`, `order_perturbed: 8/10`) with strong confidence (`median logit margin=0.452`, `prob margin=0.089` vs B0 `~1e-4–5e-3`).

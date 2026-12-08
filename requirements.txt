@@ -6,3 +6,13 @@ pyyaml>=6.0
 tqdm>=4.66.0
 gdown>=5.1.0
 huggingface_hub>=0.23.0
+transformers>=4.49.0
+peft>=0.14.0
+accelerate>=1.0.0
+scipy>=1.13.0
+pillow>=10.0.0
+qwen-vl-utils
+webdataset
+pandas
+pyarrow
+scikit-learn

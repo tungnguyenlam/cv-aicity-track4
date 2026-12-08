@@ -19,7 +19,7 @@
 - Challenge: https://www.aicitychallenge.org/2026-track4/
 - Baseline repo: https://github.com/aiclub-uit/aicity2026-track4
 - Related code (CMP): https://github.com/Shuyu-XJTU/CMP
-- Papers: https://arxiv.org/html/2608.17044v1 | https://arxiv.org/pdf/2412.00692
+- Papers: https://arxiv.org/html/2608.17044v1 | https://arxiv.org/abs/2411.17776
 - Dataset Drive folder: (shared privately with the team)
 
 ## Environment Workflow
