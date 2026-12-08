@@ -108,3 +108,11 @@
 - **Part 2 (`Qwen3-VL-Reranker-2B` FP16 on 30 hard real PAB2026 queries × Top-12 = 360 passes):**
   - Peak VRAM **`4.01 GB`**, **`94.22 ms/pass`** (`0 NaN`) -> projected full **7,800 passes = `12.25 min` on a single T4** (~5–6 min on L4).
   - Flips **`80.0%` (`24/30`)** of hard real Top-1s (`low_margin: 9/10`, `truncated_narrative_formal: 7/10`, `order_perturbed: 8/10`) with strong confidence (`median logit margin=0.452`, `prob margin=0.089` vs B0 `~1e-4–5e-3`).
+
+## 2026-12-08 - Restored Phase 0/1 baseline, implemented Phase 2 & Phase 3, curated 75-shard core-set & packed val_syn_18x
+- Recovered 40 wiped Phase 0 & Phase 1A/1B files from transcripts and committed clean baseline (`138284f`).
+- Implemented Phase 2 Pillar 1 (`src/models/siglip2_wrapper.py`, `wise_ortho_dora.py`, `losses.py`, `train.py`; `tests/test_phase2_models.py`: 9/9 pass) with DoRA (`r=16`), exact FP32 Gram-Schmidt orthogonalization, text-conditioned `AlphaGate`, WiSE-FT embedding composition, counterfactual-masked InfoNCE + margin + KL loss, and BF16 / FP16 (`GradScaler(init_scale=256.0)`) trainer + HF Hub mirroring.
+- Implemented Phase 3 Pillar 2 (`src/rerank/router.py`, `qwen_reranker.py`; `tests/test_phase3_rerank.py`: 7/7 pass) with multi-signal router (batch quantile / streaming margin, Top-5 Jaccard subspace disagreement, collision/truncation, budget cap) and resumable JSONL-cached `Qwen3-VL-Reranker-2B` driver. Full repo suite: `32/32` passed in `9.40s`.
+- Downloaded all `75/75` shard JSONs from Drive (`<private-folder-id>`) and ran `src.data.coreset` over `1,013,606` rows (`0` overlapping prompt slots): `200,000` train core-set (`100%` retention of `13,899` actions, `2,190` scenes, `46,295` Action×Scene strata; `falling=4.0%`) + `val_syn_18x` (`1,000` Q × `18,600` G, `100%` GT presence).
+- Packed `val_syn_18x` via direct `drive.usercontent.google.com` streaming (`scripts/stream_pack_drive_coreset.py`): `5/5` tars (`val-00070..00074.tar`, `18,600/18,600`, `0` missing, `1.93 GB`), verified with `WebDatasetCounterfactualDataset`.
+- `PAB2025` OneDrive share (`Shuyu-XJTU/CMP`) returned `403`/`401` to headless HTTP; requires browser download or Drive mirror into `data/PAB2025/`.
