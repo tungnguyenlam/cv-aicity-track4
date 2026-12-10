@@ -148,3 +148,34 @@
 - On HF `tungnguyenlam/CVaicity`, renamed `AICityChallengeTrack4/` to `annotations/` (commit a3e1413) and updated the dataset README. Local `data/AICityChallengeTrack4/` and `src/paths.py` are unchanged.
 - Zip upload to `zips/train_coreset_200k.zip` started in the background (log `runs/pack_zip/upload.log`).
 - Zip upload done: Hub size 19,453,767,957 B equals local, with no retries needed.
+
+## 2026-12-10 - B0 eval-server score, PAB2025 recovered, 2025 vs 2026 overlap audit
+- **B0 submitted** (`runs/b0_frozen_siglip2/answer.zip`, name `B0_SigLIP2`, General leaderboard; team CV-VINUNI #359): **mAP 42.38 / R@1 30.84 / R@5 57.79 / R@10 66.73**. The plan's ~90.89% (SMART Lab claim) is not reproduced; leaderboard ranks 3-10 are 95-99%. 4 daily / 39 total submissions left.
+- **PAB2025** had been moved to the Trash; restored to `data/PAB2025/` (3.0 GB, all 1,978 test images valid, gallery zip CRC-clean).
+- **Overlap audit (CRC32 + caption text):** all **1,978/1,978 PAB2025 test images are byte-identical inside the 36,773-image PAB2026 gallery**; PAB2025 `ucc` (5,320) and `multi-weather` (17,802 = 9 weathers x 1,978 corrupted test copies) have 0 byte-identical hits. PAB2026 queries are 1,978 perturbed captions (`change`: all/word/word2/order/order2/spoken/casual/short/concise/narrative/formal); 42 identical to PAB2025 captions. => PAB2025 test labels ~= PAB2026 test labels. **Decision:** do not train, tune, gate, or build submissions on PAB2025 test / multi-weather labels (test leakage); a frozen-model diagnostic only. Plan's Tier-2 "PAB2025" gates need replacing (candidate: PAB2025 `ucc`, real, 0 overlap).
+- **PAB2025 train = same 1,013,605 synthetic images/IDs as PAB2026 train** plus `hard_i_id`/`hard_c`/`source_caption`: a GT counterfactual partner per image (normal `goal` <-> anomaly `full`/`wentwrong`, 99.5% different action). Joins 100% onto our 200k core-set by `image_id`, but only 25.2% of anchors have their partner inside the core-set.
+- **Fix:** `src/models/train.py` collate now uses `padding="max_length"` (SigLIP2 pools the last token; matches all audit scripts).
+- Added `scripts/mine_counterfactuals.py` (Colab L4 run in progress) and `scripts/eval_b0_pab2025.py` (diagnostic, running).
+
+## 2026-12-10 - B0 diagnostic on PAB2025 test (frozen SigLIP2, no tuning)
+- `scripts/eval_b0_pab2025.py` on Mac MPS fp32 (776 s) -> `runs/b0_pab2025/report.json`: 1,978 original captions vs 1,978-image gallery: **mAP 76.89 / R@1 65.42 / R@5 90.80 / R@10 95.05**; anomaly 70.33 mAP vs normal 83.46 (action is the weak side). Paired text-image cos 0.174.
+- Rules out a broken B0 encoding pipeline: the same images score 42.38 mAP on PAB2026 because of the 18.6x larger gallery and rewritten queries. Diagnostic only; per the leakage decision above, PAB2025 test is not used for tuning or gating.
+
+## 2026-12-10 - Gemini 4 Neon (high) audit of mining / B0 / PAB overlap; fixes applied
+- Audit confirmed: mining script logic + parquet/ID schema, `padding="max_length"` fix (transformers 4.57.6 pools `[:, -1]`), PAB2025 B0 numbers, B0 submission parity, 2025/2026 overlap facts, PAB2025 train pair stats.
+- **Lowercasing (verified locally):** SigLIP2's Gemma tokenizer does not lowercase; lowercased captions lift frozen B0 on PAB2025 test 76.90 -> **79.08 mAP** (R@1 65.42 -> 67.90). Now `.lower()` in `train.py` collate and `mine_counterfactuals.py`. Should still be confirmed on `val_syn_18x`.
+- **Loss bug (verified, fixed):** `WiSEOrthoLoss` kept zero-image placeholders of anchors without a counterfactual as InfoNCE negatives for every query; now masked out (`losses.py`). New regression check in `test_losses_masking_and_finite_gradients` fails on old code, passes now; suite 32/32.
+- **Option A leak (verified):** 66,817/132,175 missing `hard_i_id` partners (12,485 for queries) sit in `(subdir, idx)` slots reserved for `val_syn_18x`. Any partner pool must drop those slots, and the trainer needs a partner-only pool (today every tar member is an anchor). Option B is leak-free (0 in-core partners in val slots), but `train.py` samples twins uniformly, so given partners need priority.
+- Mining script: `k = min(search_k, n-1)`, atomic progress writes, `--recompute-text`. Colab run restarted at 128,000/200,000 images (resume) with lowercased text; old (non-lowercased) outputs were never uploaded.
+- Not changed: bicubic resize in `CCTVAugmentation` (SigLIP2 processor is bilinear, cos 0.985-0.996). Kept for teacher/trainer consistency.
+
+## 2026-12-10 - Decision: Option B (given + mined twins, 200k core-set unchanged)
+- User chose Option B. Added `scripts/merge_counterfactuals.py`: per anchor, the PAB2025 `hard_i_id` partner first when it is in the core-set and has a different `action_norm`, then mined twins; writes `counterfactual_index_merged.parquet` (`image_id`, `cf_image_ids`, `cf_is_given`, `cf_cos`) + `merge_report.json`. Reads PAB2025 *train* annotations only.
+- Given twins skip the mined-only caption guard on purpose (a caption preferring its true twin is a hard example, not a label error). The rate is reported as `frozen_confusion_on_given`.
+- `train.py`: new `load_given_counterfactuals()`; the dataset uses the given twin with probability `--cf-given-prob` (default 1.0), else uniform over all twins. Test `test_given_counterfactual_preferred_over_mined`; suite 33/33.
+- Option A (filtered to ~65k leak-free partners and a partner-only pool) is deferred until a given-vs-mined comparison justifies it. Still to confirm: Track 4 rules on using PAB2025 train metadata.
+
+## 2026-12-10 - Counterfactual mining done (Colab L4) + merged index on HF
+- `scripts/mine_counterfactuals.py` (lowercased text, bf16, L4; image encode 1,985 s total incl. resume; ~4.8 CU) -> HF `tungnguyenlam/CVaicity/mined/siglip2-so400m-384/` (`img_embs_fp16.npy`, `txt_embs_fp16.npy`, `ids.json`, `counterfactual_index.parquet`, `report.json`). Session stopped.
+- Mined (cos>=0.75): coverage **98.86%** (>=1 twin), 97.66% full 3; mean 2.95 twins/anchor; cos p10/p50/p90 0.793/0.864/0.925; same-scene 83.3%; anomaly 98.90% vs normal 98.80%. Coverage vs threshold: 0.80 -> 93.9%, 0.85 -> 75.4%. Guards rejected 465,076 caption-prefers-cf and 123 near-dup candidates.
+- Merged (Option B) `counterfactual_index_merged.parquet` + `merge_report.json` uploaded: given 50093 (25.0%), mined-only 148221, no twin 1686 (coverage 99.16%); given dropped for same action 364; frozen SigLIP2 confuses caption with its true twin 2.0% of the time; given-pair img cos p50 0.697.

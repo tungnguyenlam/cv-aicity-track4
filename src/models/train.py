@@ -48,6 +48,7 @@ class TrainConfig:
     mode: ModelMode = "wise_ortho_dora"
     tar_dir: str = ""
     counterfactual_parquet: str | None = None
+    cf_given_prob: float = 1.0
     frozen_img_embs: str | None = None
     frozen_txt_embs: str | None = None
     frozen_ids_json: str | None = None
@@ -190,6 +191,26 @@ def load_counterfactual_index(parquet_path: str | Path) -> dict[str, list[str]]:
     return mapping
 
 
+def load_given_counterfactuals(parquet_path: str | Path) -> dict[str, str]:
+    """Return ``{anchor_id -> given_cf_id}`` for rows whose ``cf_is_given`` flags a dataset-provided twin.
+
+    Merged indices (``scripts/merge_counterfactuals.py``) store PAB2025 ``hard_i_id`` partners first and
+    flag them in a ``cf_is_given`` list column; indices without that column yield an empty map.
+    """
+    import pyarrow.parquet as pq
+
+    table = pq.read_table(Path(parquet_path))
+    if "cf_is_given" not in table.column_names:
+        return {}
+    given: dict[str, str] = {}
+    for row in table.select(["image_id", "cf_image_ids", "cf_is_given"]).to_pylist():
+        for cid, flag in zip(row["cf_image_ids"] or [], row["cf_is_given"] or []):
+            if flag:
+                given[str(row["image_id"])] = str(cid)
+                break
+    return given
+
+
 def _discover_tar_files(tar_source: str | Path | Sequence[str | Path]) -> list[Path]:
     if isinstance(tar_source, (str, Path)):
         p = Path(tar_source)
@@ -218,10 +239,16 @@ class WebDatasetCounterfactualDataset(Dataset[dict[str, Any]]):
         frozen_img_embs_path: str | Path | None = None,
         frozen_txt_embs_path: str | Path | None = None,
         frozen_ids_json: str | Path | None = None,
+        given_cf_map: dict[str, str] | None = None,
+        given_cf_prob: float = 1.0,
     ) -> None:
         self.tar_paths = _discover_tar_files(tar_source)
         self.transform = transform or CCTVAugmentation(enabled=False)
         self.counterfactual_map = counterfactual_map or {}
+        # Dataset-provided (true) twins are drawn with probability ``given_cf_prob``; otherwise the
+        # twin is drawn uniformly from all valid candidates (given + mined).
+        self.given_cf_map = given_cf_map or {}
+        self.given_cf_prob = float(given_cf_prob)
 
         # Index tar members by sample key so any counterfactual image can be fetched via O(1) seek.
         self.samples: list[dict[str, Any]] = []
@@ -304,9 +331,11 @@ class WebDatasetCounterfactualDataset(Dataset[dict[str, Any]]):
         pixel_values = self.transform(img)
 
         cf_candidates: list[str] = []
+        given_cf: str | None = None
         for cand_key in (sample["sample_id"], sample["key"], sample["image_path"]):
             if cand_key in self.counterfactual_map:
                 cf_candidates = self.counterfactual_map[cand_key]
+                given_cf = self.given_cf_map.get(cand_key)
                 break
 
         valid_cf_indices = [
@@ -314,6 +343,9 @@ class WebDatasetCounterfactualDataset(Dataset[dict[str, Any]]):
             for cid in cf_candidates
             if cid in self.id_to_index and self.id_to_index[cid] != idx
         ]
+        given_idx = self.id_to_index.get(given_cf) if given_cf is not None else None
+        if given_idx is not None and given_idx != idx and random.random() < self.given_cf_prob:
+            valid_cf_indices = [given_idx]
         if valid_cf_indices:
             cf_idx = random.choice(valid_cf_indices)
             cf_img = self._read_pil_from_tar(self.samples[cf_idx])
@@ -355,8 +387,10 @@ def make_collate_fn(tokenizer: Any = None, max_text_len: int = 64):
                 out["attention_mask"] = torch.stack([b["attention_mask"] for b in batch], dim=0)
         elif tokenizer is not None:
             toks = tokenizer(
-                [b["caption"] for b in batch],
-                padding=True,
+                # SigLIP2 was trained on lowercased text; its Gemma tokenizer does not lowercase.
+                [b["caption"].lower() for b in batch],
+                # SigLIP2 pools the last token, so it must see fixed-length padding (as in pre-training).
+                padding="max_length",
                 truncation=True,
                 max_length=max_text_len,
                 return_tensors="pt",
@@ -739,6 +773,7 @@ def train_from_config(cfg: TrainConfig) -> dict[str, Any]:
         set_gradient_checkpointing(model.backbone, True)
 
     cf_map = load_counterfactual_index(cfg.counterfactual_parquet) if cfg.counterfactual_parquet else {}
+    given_map = load_given_counterfactuals(cfg.counterfactual_parquet) if cfg.counterfactual_parquet else {}
     dataset = WebDatasetCounterfactualDataset(
         tar_source=cfg.tar_dir,
         transform=CCTVAugmentation(image_size=cfg.image_size, enabled=cfg.augment),
@@ -746,6 +781,8 @@ def train_from_config(cfg: TrainConfig) -> dict[str, Any]:
         frozen_img_embs_path=cfg.frozen_img_embs,
         frozen_txt_embs_path=cfg.frozen_txt_embs,
         frozen_ids_json=cfg.frozen_ids_json,
+        given_cf_map=given_map,
+        given_cf_prob=cfg.cf_given_prob,
     )
     dataloader = DataLoader(
         dataset,
@@ -823,6 +860,10 @@ def parse_args(argv: Sequence[str] | None = None) -> TrainConfig:
     parser.add_argument("--mode", type=str, default="wise_ortho_dora", choices=["wise_ortho_dora", "vanilla_dora"])
     parser.add_argument("--tar-dir", type=str, required=True, help="Directory or glob of WebDataset .tar shards.")
     parser.add_argument("--counterfactual-parquet", type=str, default=None)
+    parser.add_argument(
+        "--cf-given-prob", type=float, default=1.0,
+        help="Probability of using the dataset-provided twin when one exists (else uniform over all twins).",
+    )
     parser.add_argument("--frozen-img-embs", type=str, default=None)
     parser.add_argument("--frozen-txt-embs", type=str, default=None)
     parser.add_argument("--frozen-ids-json", type=str, default=None)
@@ -862,6 +903,7 @@ def parse_args(argv: Sequence[str] | None = None) -> TrainConfig:
         mode=ns.mode,
         tar_dir=ns.tar_dir,
         counterfactual_parquet=ns.counterfactual_parquet,
+        cf_given_prob=ns.cf_given_prob,
         frozen_img_embs=ns.frozen_img_embs,
         frozen_txt_embs=ns.frozen_txt_embs,
         frozen_ids_json=ns.frozen_ids_json,

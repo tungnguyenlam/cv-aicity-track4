@@ -35,6 +35,7 @@ from src.models import (
     gram_schmidt_orthogonalize,
     kl_distillation_loss,
     load_counterfactual_index,
+    load_given_counterfactuals,
     run_training_steps,
 )
 from src.models.train import make_collate_fn
@@ -241,6 +242,19 @@ def test_losses_masking_and_finite_gradients() -> None:
     )
     assert torch.isfinite(total)
     assert set(metrics.keys()) == {"loss_total", "loss_app", "loss_act", "loss_kl"}
+
+    # Placeholder (invalid) counterfactual columns must not change L_app, whatever they contain.
+    valid = torch.tensor([True, False, True, False, True, True])
+    kw = dict(img_app=img_app.detach(), txt_app=txt_app.detach(), img_act=img_act.detach(),
+              txt_act=txt_act.detach(), student_sims=student_sims.detach(), teacher_sims=teacher_sims,
+              logit_scale=20.0, cf_valid_mask=valid)
+    cf_a = cf_img_app.detach().clone()
+    cf_b = cf_a.clone()
+    cf_b[~valid] = F.normalize(torch.randn(int((~valid).sum()), dim), dim=-1)
+    _, m_a = criterion(cf_img_app=cf_a, cf_img_act=cf_img_act.detach(), **kw)
+    _, m_b = criterion(cf_img_app=cf_b, cf_img_act=cf_img_act.detach(), **kw)
+    assert abs(m_a["loss_app"] - m_b["loss_app"]) < 1e-6
+
     total.backward()
     for t in (img_app, txt_app, img_act, txt_act, cf_img_app, cf_img_act):
         assert t.grad is not None and torch.isfinite(t.grad).all()
@@ -432,3 +446,48 @@ def test_webdataset_tar_counterfactual_and_cctv_aug(tmp_path: Path) -> None:
     assert item0["has_cf"] is True
     assert item0["v0"].shape == (16,)
     assert item0["t0"].shape == (16,)
+
+
+def test_given_counterfactual_preferred_over_mined(tmp_path: Path) -> None:
+    colors = {"0_0": (220, 40, 40), "0_1": (40, 220, 40), "0_2": (40, 40, 220)}
+    with tarfile.open(tmp_path / "train-00000.tar", "w") as tf:
+        for sid, color in colors.items():
+            buf = io.BytesIO()
+            Image.new("RGB", (32, 32), color=color).save(buf, format="PNG")
+            ti = tarfile.TarInfo(name=f"{sid}.png")
+            ti.size = len(buf.getvalue())
+            tf.addfile(ti, io.BytesIO(buf.getvalue()))
+            meta = json.dumps({"image_id": sid, "caption": sid, "image": f"{sid}.png"}).encode("utf-8")
+            tj = tarfile.TarInfo(name=f"{sid}.json")
+            tj.size = len(meta)
+            tf.addfile(tj, io.BytesIO(meta))
+
+    pq_path = tmp_path / "merged.parquet"
+    # 0_0: given twin 0_2 listed first, mined twin 0_1 second; 0_1: mined only.
+    pq.write_table(
+        pa.table({
+            "image_id": ["0_0", "0_1"],
+            "cf_image_ids": [["0_2", "0_1"], ["0_0"]],
+            "cf_is_given": [[True, False], [False]],
+        }),
+        pq_path,
+    )
+    cf_map = load_counterfactual_index(pq_path)
+    given = load_given_counterfactuals(pq_path)
+    assert given == {"0_0": "0_2"}
+    # Indices without the flag column produce no given twins.
+    plain = tmp_path / "plain.parquet"
+    pq.write_table(pa.table({"image_id": ["0_0"], "cf_image_ids": [["0_1"]]}), plain)
+    assert load_given_counterfactuals(plain) == {}
+
+    aug = CCTVAugmentation(image_size=16, enabled=False)
+    blue_first = lambda item: item["cf_pixel_values"][2].mean() > item["cf_pixel_values"][1].mean()  # noqa: E731
+
+    ds = WebDatasetCounterfactualDataset(tmp_path, transform=aug, counterfactual_map=cf_map,
+                                         given_cf_map=given, given_cf_prob=1.0)
+    assert all(blue_first(ds[0]) for _ in range(20))  # always the given (blue) twin
+
+    ds_uniform = WebDatasetCounterfactualDataset(tmp_path, transform=aug, counterfactual_map=cf_map,
+                                                 given_cf_map=given, given_cf_prob=0.0)
+    picks = {bool(blue_first(ds_uniform[0])) for _ in range(60)}
+    assert picks == {True, False}  # uniform over given + mined

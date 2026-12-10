@@ -23,6 +23,7 @@ from src.models.train import (
     WebDatasetCounterfactualDataset,
     build_cosine_scheduler,
     load_counterfactual_index,
+    load_given_counterfactuals,
     run_training_steps,
 )
 from src.models.wise_ortho_dora import (
@@ -55,6 +56,7 @@ __all__ = [
     "gram_schmidt_orthogonalize",
     "kl_distillation_loss",
     "load_counterfactual_index",
+    "load_given_counterfactuals",
     "load_siglip2_backbone",
     "resolve_torch_dtype",
     "run_training_steps",

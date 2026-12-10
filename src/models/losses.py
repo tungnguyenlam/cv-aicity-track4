@@ -206,6 +206,9 @@ class WiSEOrthoLoss(nn.Module):
                 if cf_valid_mask is not None:
                     vm = cf_valid_mask.to(dtype=torch.bool, device=txt_app.device)
                     auto_mask[idx[vm], bsz + idx[vm]] = True
+                    # Anchors without a counterfactual carry zero-image placeholders: hide those
+                    # columns from every query so they never act as InfoNCE negatives.
+                    auto_mask[:, bsz + idx[~vm]] = True
                 else:
                     auto_mask[idx, bsz + idx] = True
                 used_cf_mask: torch.Tensor | None = auto_mask
