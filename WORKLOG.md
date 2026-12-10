@@ -179,3 +179,17 @@
 - `scripts/mine_counterfactuals.py` (lowercased text, bf16, L4; image encode 1,985 s total incl. resume; ~4.8 CU) -> HF `tungnguyenlam/CVaicity/mined/siglip2-so400m-384/` (`img_embs_fp16.npy`, `txt_embs_fp16.npy`, `ids.json`, `counterfactual_index.parquet`, `report.json`). Session stopped.
 - Mined (cos>=0.75): coverage **98.86%** (>=1 twin), 97.66% full 3; mean 2.95 twins/anchor; cos p10/p50/p90 0.793/0.864/0.925; same-scene 83.3%; anomaly 98.90% vs normal 98.80%. Coverage vs threshold: 0.80 -> 93.9%, 0.85 -> 75.4%. Guards rejected 465,076 caption-prefers-cf and 123 near-dup candidates.
 - Merged (Option B) `counterfactual_index_merged.parquet` + `merge_report.json` uploaded: given 50093 (25.0%), mined-only 148221, no twin 1686 (coverage 99.16%); given dropped for same action 364; frozen SigLIP2 confuses caption with its true twin 2.0% of the time; given-pair img cos p50 0.697.
+
+## 2026-12-11 - Gate 1 B0/B1 on val_syn_18x + PAB2025 ucc; Phase 2 smoke on L4
+- New `scripts/eval_stage1.py` (B0/B1 frozen, and M1/M2 checkpoints with a zero-retrain beta sweep; M2 score = (1-b)<t0,v0> + b(1-a)<app> + b*a<act>, frozen anchors via `disable_adapter`). New `scripts/colab_phase2.sh` (fetch / eval_frozen / smoke / train). Report: `runs/eval_stage1/frozen/summary.md`.
+- Tier 2 is now PAB2025 `ucc` (5,320 real captions <-> frames, 0 overlap with PAB2026); PAB2025 test is no longer used for gating.
+- **val_syn_18x (1k q x 18.6k g), mAP / R@1:** B0 raw 68.03 / 56.80 -> B0 lower 71.05 / 60.30 -> **B1 lower 72.65 / 62.40** (trunc-query mAP 58.49 -> 69.24). **ucc:** B0 raw 24.11 -> B0 lower 25.93 -> B1 lower 26.07 (B1 is a wash on ucc and slightly worse with raw text).
+- => Lowercasing is confirmed on both tiers (+3.0 / +1.8 mAP). Gate 1 passes on val_syn_18x, only marginally on ucc. Frozen reference = **B1 lower**.
+- Teacher parity: on Colab (transformers 5.24), frozen features vs the cached mining embeddings have cos >= 0.9997 (img and txt, n=128).
+- Smoke (L4, bs 32 x accum 4, 30 steps, no NaN, checkpoint ok): vanilla 6.8 s/step, 11.7 GB peak; WiSE 13.2 s/step, 20.3 GB peak; GPU util ~100% (compute-bound). 2 epochs would take ~6 h (M1) + ~11.5 h (M2) on L4, so training moves to A100.
+- `train.py`: logs `vram_peak_gb` to stdout; `max_steps` is bounded by the schedule (a resume restarts its epoch); hub mirror creates the private repo if it is missing.
+
+## 2026-12-11 - M1 -> M2 training chain launched on Colab A100
+- A100 speed: WiSE 3.1 s/step (L4 13.2), vanilla 1.67 s/step (L4 6.8); bs 32 x accum 4, bf16, 3,124 steps = 2 epochs. Estimates: M1 ~1.45 h, M2 ~2.7 h.
+- Chain (`chain.sh` on the VM): `train vanilla_dora m1` -> `eval_stage1 --checkpoint m1` -> `train wise_ortho_dora m2` -> `eval_stage1 --checkpoint m2` (beta 0..0.8). Default hparams (lr 1e-4, DoRA r16/a32 top-6, beta 0.5, lambda1 = lambda2 = 0.5), `--cf-given-prob 1.0` (Option B).
+- Checkpoints mirror every 250 steps to private HF model repos `tungnguyenlam/cvaicity-m1` / `cvaicity-m2`.

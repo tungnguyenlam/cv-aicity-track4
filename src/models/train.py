@@ -438,6 +438,7 @@ def mirror_to_hf_hub(output_dir: Path, hub_repo: str, token: str | None = None) 
     from huggingface_hub import HfApi
 
     api = HfApi(token=token)
+    api.create_repo(hub_repo, repo_type="model", private=True, exist_ok=True)
     api.upload_folder(
         folder_path=str(output_dir),
         repo_id=hub_repo,
@@ -652,11 +653,15 @@ def run_training_steps(
                 "step_ms": round(step_ms, 2),
                 **averaged,
             }
+            if dev.type == "cuda":
+                record["vram_peak_gb"] = round(torch.cuda.max_memory_allocated(dev) / 1e9, 2)
             metrics_history.append(record)
 
-            if metrics_path is not None and (global_step % max(1, log_every) == 0):
-                with metrics_path.open("a", encoding="utf-8") as fh:
-                    fh.write(json.dumps(record) + "\n")
+            if global_step % max(1, log_every) == 0:
+                print(json.dumps(record), flush=True)
+                if metrics_path is not None:
+                    with metrics_path.open("a", encoding="utf-8") as fh:
+                        fh.write(json.dumps(record) + "\n")
 
             if out_path is not None and save_every > 0 and (global_step % save_every == 0):
                 ckpt_file = out_path / f"checkpoint_step_{global_step:07d}.pt"
@@ -839,7 +844,8 @@ def train_from_config(cfg: TrainConfig) -> dict[str, Any]:
         loss_fn=loss_fn,
         device=device,
         dtype=torch_dtype,
-        max_steps=cfg.max_steps,
+        # Bound by the schedule length so a resumed run (which restarts its epoch) still stops on time.
+        max_steps=total_steps,
         epochs=cfg.epochs,
         grad_accum=cfg.grad_accum,
         max_grad_norm=cfg.max_grad_norm,
