@@ -116,3 +116,35 @@
 - Downloaded all `75/75` shard JSONs from Drive (`<private-folder-id>`) and ran `src.data.coreset` over `1,013,606` rows (`0` overlapping prompt slots): `200,000` train core-set (`100%` retention of `13,899` actions, `2,190` scenes, `46,295` Action×Scene strata; `falling=4.0%`) + `val_syn_18x` (`1,000` Q × `18,600` G, `100%` GT presence).
 - Packed `val_syn_18x` via direct `drive.usercontent.google.com` streaming (`scripts/stream_pack_drive_coreset.py`): `5/5` tars (`val-00070..00074.tar`, `18,600/18,600`, `0` missing, `1.93 GB`), verified with `WebDatasetCounterfactualDataset`.
 - `PAB2025` OneDrive share (`Shuyu-XJTU/CMP`) returned `403`/`401` to headless HTTP; requires browser download or Drive mirror into `data/PAB2025/`.
+
+## 2026-12-08 - Train 200k tar packing paused at 26/70 shards (Drive anonymous quota)
+- `scripts/stream_pack_drive_coreset.py` packed `26/70` train shards (`0..24, 43`: `74,369/200,000` samples, `0` missing, `7.334 GB`) into `data/tars/train/` before hitting `Google Drive - Quota exceeded` on remaining `44` shards (`25..42, 44..69`).
+- `val_syn_18x` (`5/5` shards, `18,600/18,600`, `1.93 GB`) is 100% complete. Resume train packing via authenticated Drive/Colab mount or after quota reset.
+
+## 2026-12-10 - Dataset mirrored to gated public HF repo `tungnguyenlam/CVaicity`
+- Created public dataset repo https://huggingface.co/datasets/tungnguyenlam/CVaicity with `gated=manual` (counts toward public, not private, HF storage). Token stored as `HF_TOKEN` in gitignored `.env`.
+- Uploaded via `upload_large_folder` from `data/` (allow: `README.md`, `tars/**`, `curated/**`, `AICityChallengeTrack4/**`; `audit/` excluded): `113` files, `9.79 GB` — `26/70` train tars, `5/5` val tars, `75` annotation JSONs, `3` curated manifests. Dataset card at `data/README.md`.
+- Remaining `44` train shards: rerun the same upload once Drive sync + packing complete (resumable; skips already-uploaded files). Noted risk: AI City data terms may restrict redistribution even when gated.
+
+## 2026-12-10 - HF sync watcher for remaining train shards
+- Added `scripts/hf_sync_watcher.py`: every 30 min uploads `data/tars/*/<split>-NNNNN.tar` shards not yet on `tungnguyenlam/CVaicity` once size+mtime are unchanged for 10 min and the tar parses fully (guards against non-atomic Drive sync; verified: full shard passes, 150 MB truncated copy fails). Exits when 70/70 train shards are on the Hub or after 72 h.
+- Launched detached (`nohup caffeinate -i`), PID in `runs/hf_sync/watcher.pid`, log `runs/hf_sync/watcher.log`. First cycle: Hub `26/70` train shards, 0 pending.
+
+## 2026-12-10 - Repo made public, dataset Drive link removed
+
+- `tungnguyenlam/cv-aicity-track4` is now a fresh PUBLIC repo; the old one is kept PRIVATE as `cv-aicity-track4-private`.
+- Local `main` history was rewritten to remove the dataset Drive folder link (commit hashes changed). Do not push old history or use `git push --mirror`.
+- Do not commit the Drive link again; share it with the team privately.
+- 2 local commits (Phase 0–3 code) are not pushed yet.
+
+## 2026-12-10 - Train core-set packing complete (70/70) and on HF Hub
+- The full Drive source is now on local disk via Google Drive desktop (`05_SharedResources/AICityChallengeTrack4`: 75 `train_webp/Part N/imgs_*.zip`, 96 GB). All 75 zips open cleanly.
+- Symlinked them flat into `data/drive_zips/` (gitignored) and resumed `scripts/stream_pack_drive_coreset.py --existing-zip-dir data/drive_zips --workers 4`. 44 remaining shards packed in 0.9 min with 0 missing. Train total: 70/70 shards, 200,000 samples, 19.73 GB. Log: `runs/pack_train_local/pack.log`.
+- `scripts/hf_sync_watcher.py` now retries a failed cycle after 120 s instead of exiting. A transient `RemoteDisconnected` on `dataset_info` had killed it before any upload started.
+- Uploaded to `tungnguyenlam/CVaicity` in about 13 min. All 70 train shards are on the Hub and match local sizes. Dataset README now says 70/70, 200k. Drive quota no longer blocks the data pipeline.
+
+## 2026-12-10 - Train core-set zip + HF folder rename
+- Added `scripts/pack_coreset_zip.py`, which repacks `data/tars/train/*.tar` into a single stored (uncompressed) zip: `images/<image_id>.webp` + `annotations.jsonl` (tar JSON fields plus `file`). Output is `data/zips/train_coreset_200k.zip`: 200,000 images, 19.45 GB, unique IDs. This lets Colab pull 20 GB instead of the 96 GB raw source.
+- On HF `tungnguyenlam/CVaicity`, renamed `AICityChallengeTrack4/` to `annotations/` (commit a3e1413) and updated the dataset README. Local `data/AICityChallengeTrack4/` and `src/paths.py` are unchanged.
+- Zip upload to `zips/train_coreset_200k.zip` started in the background (log `runs/pack_zip/upload.log`).
+- Zip upload done: Hub size 19,453,767,957 B equals local, with no retries needed.
