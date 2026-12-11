@@ -214,3 +214,11 @@
 - Not submitted: each submission uses daily/total quota (4/day, 39 total at B0 time); awaiting a go-ahead.
 - Note: `runs/eval_stage1/m2/summary.md` was overwritten by the beta 0.8-1.0 rerun; the full sweep is in the previous entry.
 - A100 session stopped. Colab code upload has a per-file size cap (~1 GB failed silently); upload big files in 140 MB `split` chunks.
+
+## 2026-12-11 - PAB2026 eval-server scores: M2 78.08 mAP, M1 76.69 (B0 42.37)
+- Submitted via new `scripts/submit_eval.py` (login -> TUS upload -> finalize; credentials from `~/.config/aicity-track4/eval_server.env`, never printed). General leaderboard.
+- **M2_WiSE_b1** (`runs/sub_m2_b1`, M2 beta 1.0 + lowercased + B1): **mAP 78.08 / R@1 67.34 / R@5 91.35 / R@10 94.79** (half split: mAP 76.65).
+- **M1_DoRA** (`runs/sub_m1`): mAP 76.69 / R@1 65.72 / R@5 90.85 / R@10 94.24 (half: 75.59).
+- B0_SigLIP2 reference: 42.37 / 30.84 / 57.79 / 66.73. => M2 is +35.7 mAP over B0 and +1.4 over M1, the same ordering as val_syn_18x and ucc (offline tiers track the server).
+- R@10 is ~95% while R@1 is 67%: most misses sit inside the top-10, which supports Phase 3 reranking on `top50.json`.
+- Quota after these: todaySubmissions 2, totalSubmissions 37 (server counters; `isActive` reads false but submissions are still accepted).
