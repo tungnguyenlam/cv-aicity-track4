@@ -63,7 +63,8 @@ def log(msg: str) -> None:
 
 
 class ImageListDataset(Dataset):
-    """Images from plain files (``("file", path)``) or tar members (``("tar", tar_path, offset, size)``)."""
+    """Images from files ``("file", path)``, zip members ``("zip", zip_path, member)`` or tar members
+    ``("tar", tar_path, offset, size)``."""
 
     def __init__(self, items: list[tuple], image_size: int) -> None:
         self.items = items
@@ -77,6 +78,14 @@ class ImageListDataset(Dataset):
         item = self.items[idx]
         if item[0] == "file":
             img = Image.open(item[1])
+            img.load()
+        elif item[0] == "zip":
+            import zipfile
+
+            zf = self._fhs.get(item[1])
+            if zf is None:
+                zf = self._fhs[item[1]] = zipfile.ZipFile(item[1])
+            img = Image.open(io.BytesIO(zf.read(item[2])))
             img.load()
         else:
             _, tar_path, offset, size = item

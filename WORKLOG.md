@@ -193,3 +193,24 @@
 - A100 speed: WiSE 3.1 s/step (L4 13.2), vanilla 1.67 s/step (L4 6.8); bs 32 x accum 4, bf16, 3,124 steps = 2 epochs. Estimates: M1 ~1.45 h, M2 ~2.7 h.
 - Chain (`chain.sh` on the VM): `train vanilla_dora m1` -> `eval_stage1 --checkpoint m1` -> `train wise_ortho_dora m2` -> `eval_stage1 --checkpoint m2` (beta 0..0.8). Default hparams (lr 1e-4, DoRA r16/a32 top-6, beta 0.5, lambda1 = lambda2 = 0.5), `--cf-given-prob 1.0` (Option B).
 - Checkpoints mirror every 250 steps to private HF model repos `tungnguyenlam/cvaicity-m1` / `cvaicity-m2`.
+
+## 2026-12-11 - M1 (vanilla DoRA) result: large gain on both tiers
+- Run `m1` (A100, 2 ep, 3,124 steps, 1 h 30 m, 11.7 GB peak, final loss_total ~0.17); ckpt HF `tungnguyenlam/cvaicity-m1/checkpoint_latest.pt`. Report: `runs/eval_stage1/m1/summary.md` (VM).
+- **val_syn_18x** mAP / R@1 (lowercased): B1 72.65 / 62.40 -> **M1+B1 92.37 / 88.00** (M1 64-tok 91.04 / 85.70).
+- **ucc (real)** mAP / R@1: B1 26.07 / 15.28 -> **M1+B1 55.31 / 39.66** (M1 64-tok 49.39 / 34.64). Sentence windows now help a lot on ucc (+5.9).
+- Leakage check: 0/5,303 ucc captions match any of the 1.01M train captions exactly. The gain is caption-style/domain adaptation (92% of ucc captions start "the image shows" vs 22% of train).
+- The Gate 2 bar for M2 is now M1+B1 (92.37 val / 55.31 ucc), not B0.
+
+## 2026-12-11 - M2 (WiSE-Ortho-DoRA) result: Gate 2 passes; beta=1.0 is best
+- Run `m2` (A100, 2 ep, 3,124 steps, 2 h 43 m, 20.3 GB peak; final loss_app 0.037 / loss_act 0.074 / loss_kl 0.090); ckpt HF `tungnguyenlam/cvaicity-m2`. Report: `runs/eval_stage1/m2/summary*.md` (VM).
+- Beta sweep (lowercased + B1), mAP val / ucc: b=0 72.58 / 26.12 (= frozen), 0.5 91.77 / 49.64, 0.8 94.46 / 56.74, 0.9 94.68 / 57.63, **1.0 94.99 / 57.83** (R@1 91.90 / 42.22). Monotonic in beta on both tiers.
+- **vs M1+B1 (92.37 / 55.31): +2.6 val, +2.5 ucc mAP** -> Gate 2 pass (M2 > M1 > B1 on both tiers).
+- The frozen-anchor WiSE interpolation does not help: the frozen v0/t0 is ~20-30 mAP weaker than the trained heads, so any (1-b) weight only dilutes. The gain comes from the app/act heads + counterfactual loss. Implication: retrain with a higher train-time beta (0.8-1.0) and/or drop the anchor; the "protect frozen prior" fallback is not needed (no real-domain regression).
+- Caveat: beta was selected on the same tiers it is reported on (a 1-D sweep, low risk).
+
+## 2026-12-11 - PAB2026 submission files for M2 (beta=1) and M1 (not submitted yet)
+- New `scripts/predict_pab2026.py` (same encoder/scoring as `eval_stage1.py`; lowercased + B1; saves `top50.json` for Stage-2 reranking). Gallery 36,773 imgs encoded at 165 img/s on A100.
+- `runs/sub_m2_b1/answer.zip` (M2, beta 1.0): valid 1978 x 10, unique top-1 1786 (collision 18.9%). `runs/sub_m1/answer.zip` (M1): valid, unique top-1 1820 (collision 15.8%). B0 reference on server: mAP 42.38.
+- Not submitted: each submission uses daily/total quota (4/day, 39 total at B0 time); awaiting a go-ahead.
+- Note: `runs/eval_stage1/m2/summary.md` was overwritten by the beta 0.8-1.0 rerun; the full sweep is in the previous entry.
+- A100 session stopped. Colab code upload has a per-file size cap (~1 GB failed silently); upload big files in 140 MB `split` chunks.
