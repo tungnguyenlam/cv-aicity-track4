@@ -1,0 +1,122 @@
+%%%%%%%% ICML 2026 2-PAGE PROPOSAL: ORTHO-CAS %%%%%%%%%%%%%%%%%
+
+\documentclass{article}
+
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+
+\newcommand{\theHalgorithm}{\arabic{algorithm}}
+
+\usepackage[preprint]{icml2026}
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{mathtools}
+\usepackage[capitalize,noabbrev]{cleveref}
+
+\icmltitlerunning{ORTHO-CAS: Sim2Real TPAS}
+
+\begin{document}
+
+\twocolumn[
+  \icmltitle{ORTHO-CAS: Hardware-Constrained Orthogonal Subspace Adaptation and\\
+    Uncertainty-Routed Verification for Sim2Real Text-Based Person Anomaly Search}
+
+  \begin{icmlauthorlist}
+    \icmlauthor{Do Nhu Trong}{vin}
+    \icmlauthor{Le Tang Phu Quy}{vin}
+    \icmlauthor{Ngo Duy Hieu}{vin}
+    \icmlauthor{Nguyen Lam Tung}{vin}
+  \end{icmlauthorlist}
+
+  \icmlaffiliation{vin}{COMP3040/5030 Computer Vision (Fall 2026, Instructor: Hieu Pham), VinUniversity}
+  \icmlcorrespondingauthor{Nguyen Lam Tung}{tung.nl@vinuniversity.edu.vn}
+
+  \vskip 0.12in
+]
+
+\printAffiliationsAndNotice{AI City Challenge 2026 Track 4 (PAB2026).}
+
+\begin{abstract}
+Text-based Person Anomaly Search (TPAS) in AI City Challenge 2026 Track~4 retrieves a pedestrian performing a normal or anomalous action from 36,773 real images given 1,978 queries, training solely on $\sim$1.02M synthetic diffusion images (Sim2Real). Top ensembles use 29B VLMs on A100-80GB GPUs ($\sim$98,900 8B passes) and closed-world bipartite matching, while $\sim$230M cross-encoders drop to 67.25\% mAP. We propose \textbf{ORTHO-CAS}, a $\le$24~GB VRAM framework informed by six zero-training audits (\texttt{Exp 1--3}): (1) \textbf{\texttt{WiSE-Ortho-DoRA}} on \texttt{SigLIP2-SO400M-384} with Gram--Schmidt appearance--action decoupling, long-query fusion, mined counterfactuals, and a 150k--200k Action$\times$Scene core-set; (2) \textbf{Batch-Quantile Routed \texttt{Qwen3-VL-Reranker-2B}} ($\sim$45--50$\times$ fewer FLOPs); and (3) \textbf{\texttt{CH-SIA}}, a Platt-calibrated, entropy-weighted soft-injective assignment module for dual streaming/batch evaluation.
+\end{abstract}
+
+\section{Problem Formulation \& Literature Gap}
+
+Given real surveillance gallery $\mathcal{G}=\{I_j\}_{j=1}^{36,773}$ and text queries $\mathcal{Q}=\{T_q\}_{q=1}^{1,978}$, TPAS ranks $\mathcal{G}$ to maximize mAP and Recall@$k$ using only synthetic PAB training data \citep{yang2025beyond} (\texttt{arXiv:2411.17776}). Reviewing 2023--2026 TPAS methods (\cref{tab:lit_gap}) exposes three structural gaps under $\le$24~GB VRAM:
+(1)~\textbf{Decoupling--Scalability Disconnect:} Appearance--action decoupling \citep{lightair2026,gradco2026} has only been applied to $\sim$230M cross-encoders that fail at 36.7k scale, never to prior-preserving dual-encoders like SigLIP2 (90.89\% mAP zero-shot at $<$4~GB VRAM).
+(2)~\textbf{Uniform Reranking Waste:} Leaders run 8B--9B cross-encoders on all queries ($\sim$98,900 passes in \citealt{uit2026track4}), despite most queries being unambiguous in Stage~1.
+(3)~\textbf{Closed-World Bias \& Sim2Real Traps:} Batch bipartite matching inflates scores by $\sim$2~mAP but breaks live CCTV streaming, while \citet{smartlab2026} showed naive synthetic paraphrasing ($-7.21\%$ mAP) and ID hard-negatives ($-3.36\%$) harm Sim2Real.
+
+\begin{table}[t]
+  \caption{2023--2026 TPAS methods on PAB2026 (mAP) and VRAM.}
+  \label{tab:lit_gap}
+  \begin{center}
+    \begin{scriptsize}
+      \setlength{\tabcolsep}{2pt}
+      \begin{tabular}{@{}llcc@{}}
+        \toprule
+        Method & Backbone / VRAM & mAP & Stream \\
+        \midrule
+        CMP \citep{yang2025beyond} & X-VLM / 4$\times$3090 & 67.25 & Yes \\
+        LightAIR / GradCO & X2VLM / V100-32G & --- & Yes \\
+        Frozen SigLIP2 & SO400M / $<$4~GB & 90.89 & Yes \\
+        ActPair / SMART & SigLIP2+8B / 40--80G & 93.7--94.8 & Yes \\
+        UIT / Xiilab PRC & 29B VLM / A100-80G & 98.4--99.3 & No \\
+        \midrule
+        \textbf{ORTHO-CAS} & \textbf{SigLIP2+2B / $\le$24G} & \textbf{94--97} & \textbf{Dual} \\
+        \bottomrule
+      \end{tabular}
+    \end{scriptsize}
+  \end{center}
+  \vskip -0.18in
+\end{table}
+
+\section{Zero-Training Pilot Audit (\texttt{Exp 1--3})}
+
+We audited 10 PAB2026 shards (135,490 rows; $\sim$1.02M across 75 shards), a 3k/1k synthetic proxy, and the \textbf{full 36,773-image real test gallery} (35.2~min on Colab T4; 84.72~MB FP16 index, $<1\text{ ms/query}$):
+\begin{itemize}
+  \setlength{\itemsep}{0pt}
+  \setlength{\parskip}{0pt}
+  \setlength{\topsep}{1pt}
+  \item \textbf{Exp 1/1B (Metadata \& Tokenizer):} 18,295 prompt slots ($\sim$55.5$\times$ repeats); \texttt{falling} is 24.72\% of rows (39.34\% of anomalies); no \texttt{hard\_i}/\texttt{hard\_c} columns (shared-ID pairs match scenes 3.69\%); \textbf{31.95\%} ($632/1,978$) real queries exceed 64 tokens (max 127).
+  \item \textbf{Exp 2A (3k Proxy):} $\text{R@1}=77.6\%$, $\text{R@12}=98.5\%$, $\text{mAP}=85.14\%$; $>64$-tok queries drop $-12.49$~pp R@1. Of 224 misses, 93.3\% are in Top-12, 82.59\% have wrong action, and 86.23\% of images have a diff-action visual NN at $\cos \ge 0.75$. Bottom 35\% margin captures 81.7\% of R@1 errors.
+  \item \textbf{Exp 2C (Long-Query \& Core-Set):} 50/50 two-chunk drops $>64$-tok R@1 by $-5.19$~pp; \texttt{sentence\_window\_score\_mean\_max} gains \textbf{$+4.27$~pp} ($73.48\%$) and \texttt{sliding\_head\_tail\_75\_25} adds $+3.96$~pp. A 200k core-set (80.3\% cut) retains 100\% of 8,270 actions/24,288 strata, capping \texttt{falling} at 2.37\%.
+  \item \textbf{Exp 2B (Real Test):} Real margins ($p_{50}=0.00653$) are \textbf{4.6$\times$ tighter} than synthetic ($0.03003$), with \textbf{30.18\%} ($597/1,978$) Top-1 collisions---requiring batch-quantile routing + QB-Norm.
+  \item \textbf{Exp 3 (2B Reranker, 60 queries):} \texttt{Qwen3-VL-Reranker-2B} (BF16, $739.9\text{ ms}$) lifts routed R@1 $30.0\% \rightarrow 100.0\%$ (42 fixes, 0 regressions); Visual Duel ($1,017\text{ ms}$) regresses Top-2 ($100\% \rightarrow 93.33\%$) and is dropped.
+\end{itemize}
+
+\section{Proposed Method: ORTHO-CAS}
+
+\textbf{Pillar 1: \texttt{WiSE-Ortho-DoRA}.}
+Starting from \texttt{google/siglip2-so400m-patch14-384} with \texttt{sentence\_window\_score\_mean\_max} ($0.7\,\text{mean}+0.3\,\max$ over $\le 64$-tok windows), we train on the 150k--200k Action$\times$Scene core-set. For each anchor $(I,T)$, we mine a visual counterfactual $I^-$ with $\cos \ge 0.75$ in frozen SigLIP2 space and a different action label. Freezing base encoders, we attach DoRA ($r=16$, $\sim$1.5\% trainable params) to upper blocks with appearance ($z_{\text{app}}$) and action ($z_{\text{act}}$) heads, enforcing forward-pass Gram--Schmidt orthogonalization:
+\begin{equation}
+  \tilde{z}_{\text{act}} = \operatorname{norm}\!\left(z_{\text{act}} - \frac{\langle z_{\text{act}}, z_{\text{app}} \rangle}{\|z_{\text{app}}\|_2^2 + \epsilon}\, z_{\text{app}}\right).
+\end{equation}
+With WiSE-FT gate $\beta \in (0,1)$ and query-conditioned $\alpha(T)$, $e = [\sqrt{1-\beta}\,v_0,\;\sqrt{\beta(1-\alpha)}\,z_{\text{app}},\;\sqrt{\beta\alpha}\,\tilde{z}_{\text{act}}]$ preserves single-matmul FP16 search ($<1\text{ ms}$). We optimize
+$\mathcal{L} = \mathcal{L}_{\text{app}} + \lambda_1 \mathcal{L}_{\text{act}} + \lambda_2 \mathcal{L}_{\text{KL}}(p_\theta \,\|\, p_{\text{frozen}})$,
+masking mined counterfactuals from $\mathcal{L}_{\text{app}}$ to prevent gradient conflict, enforcing counterfactual margins in $\tilde{z}_{\text{act}}$, and preserving real priors via $\mathcal{L}_{\text{KL}}$ + mild CCTV blur/compression. QB-Norm / Dual-Softmax suppresses Stage-1 hubness prior to routing.
+
+\textbf{Pillar 2: Uncertainty-Routed Micro-VLM Verification.}
+A query $q$ routes to Stage~2 over Stage-1 Top-$K=12$ candidates only if: (1) its Top1--Top2 margin is in the batch bottom $\tau=30\text{--}35\%$ quantile, (2) $z_{\text{app}}$ and $\tilde{z}_{\text{act}}$ disagree on Top-5, or (3) Top-1 collides or $|T_q|>64$ tokens with below-median margin. \texttt{Qwen3-VL-Reranker-2B} ($\sim$5~GB BF16 on L4 / $\sim$3~GB INT4 on T4) runs $\sim$7.2k--8.4k passes ($<10$~min on L4, $\sim$45--50$\times$ fewer FLOPs than UIT) over full untruncated captions.
+
+\textbf{Pillar 3: \texttt{CH-SIA} \& Dual-Protocol Evaluation.}
+On an 18.6:1 distractor-matched synthetic validation split, we fit per-source Platt scaling so Stage-1 cosines and Stage-2 logits share a calibrated probability $p_{q,j}$. For batch evaluation, \texttt{CH-SIA} resolves collisions via min-cost bipartite flow with entropy-weighted slack penalty $\Delta_q = \Delta_0(1 - \hat{H}(p_q))$, where $\hat{H}(p_q)\in[0,1]$ is normalized Top-$K$ Shannon entropy ($<5\text{ s}$ CPU). Variants are reported under both \emph{Streaming-Safe} and \emph{Batch-Injective} protocols with an mAP-vs.-VRAM/latency Pareto table.
+
+\section{Experimental Plan, Hardware \& Milestones}
+
+\textbf{Hardware ($\le$24~GB Tier).}
+\textbf{Mac mini M4 (16~GB)} runs core-set curation, 84.7~MB FP16 search, Platt calibration, \texttt{CH-SIA}, and error analysis ($\le 2.75$~GB RAM, 0 swaps). \textbf{Colab T4/L4 (15--24~GB)} runs \texttt{WiSE-Ortho-DoRA} BF16 training ($\sim$14--16~GB VRAM, eff.\ batch 128), 36.7k encoding, and routed 2B reranking ($<10$~min).
+
+\textbf{Ablation Ladder.}
+We measure mAP, R@\{1,5,10,12\}, VRAM, GPU-hrs, and ms/query: \texttt{B0} (Frozen SigLIP2) $\rightarrow$ \texttt{B1} (+Long-Query + QB-Norm) $\rightarrow$ \texttt{M1} (+DoRA on 200k) $\rightarrow$ \texttt{M2} (+\texttt{WiSE-Ortho-DoRA}) $\rightarrow$ \texttt{M3} (+Routed 2B, Streaming) $\rightarrow$ \texttt{M4} (+\texttt{CH-SIA}, Batch).
+
+\textbf{Milestones.}
+\textbf{Dec 10, 2026:} 2-page proposal + \texttt{Exp 1--3}. \textbf{Dec 19, 2026:} 18.6:1 val split, 200k core-set, \texttt{B0--M2} progress report. \textbf{Jan 5 \& 9, 2027:} Final presentation \& report with \texttt{B0$\rightarrow$M4} Pareto analysis.
+
+\bibliography{proposal_ortho_cas}
+\bibliographystyle{icml2026}
+
+\end{document}
