@@ -222,3 +222,70 @@
 - B0_SigLIP2 reference: 42.37 / 30.84 / 57.79 / 66.73. => M2 is +35.7 mAP over B0 and +1.4 over M1, the same ordering as val_syn_18x and ucc (offline tiers track the server).
 - R@10 is ~95% while R@1 is 67%: most misses sit inside the top-10, which supports Phase 3 reranking on `top50.json`.
 - Quota after these: todaySubmissions 2, totalSubmissions 37 (server counters; `isActive` reads false but submissions are still accepted).
+
+## 2026-12-14 - Phase 3 (M3) pipeline: batched reranker, candidate dumps, offline sweep; Colab T4 run started
+- `QwenVLReranker.score_batch` / `prepare_inputs` / `score_inputs` (left-padded batch; logits match `score_pair` to 1e-4 on MPS, 6 pairs, mixed caption lengths). `RerankScoreCache.put_many`. `from_pretrained(dtype=...)`.
+- Prompt checked against the official `Qwen3-VL-Reranker-2B` script/template: identical system/Instruct/Query/Document layout and yes-no head. Difference: official keeps images up to 1280 visual tokens; we resize to max side 384 -> resolution probe (`res_probe`, 768) queued.
+- `eval_stage1.py --dump-topk 50` and `predict_pab2026.py` now write `cands_<ds>.json` (router record contract + `caption_raw`, app/act top-5 Jaccard `subspace_disagree`, `gt_rank` for exact mAP outside top-K).
+- New `scripts/rerank_stage2.py` (scores every query's top-K = 100% routing, resumable JSONL, worker-side preprocessing, HF mirror `tungnguyenlam/cvaicity-m3`), `scripts/eval_rerank.py` (`sweep`: budget x policy {router, margin} x K x blend w; `export`: answer.zip, refuses silently-unscored routed queries), `src/rerank/sweep.py`, `scripts/colab_phase3.sh`. Tests: 38/38.
+- Decision: score 100% of queries once and sweep routing offline, instead of routing first -> the budget/Pareto curve costs no extra GPU.
+- Colab: A100, L4, G4 all 503 on 2026-12-14; running on T4 (fp16 auto-selected when bf16 is not native). Chain: fetch -> cands -> rerank K=10 (pab2026, val_syn_18x, ucc) -> res_probe.
+
+## 2026-12-14 - M3 rerank results: ucc 57.75 -> 71.31 mAP (K10), K20 and 768 px help further
+- Scored 100% of queries' top-10 with Qwen3-VL-Reranker-2B: val_syn_18x (T4), ucc (T4), PAB2026 (L4; 384 and 768 px). Caches mirrored to HF `tungnguyenlam/cvaicity-m3/rerank/`. Report: `runs/rerank/phase3_summary.md` (+ `sweep_ms384/sweep.md`).
+- **ucc (real)** mAP / R@1: M2 57.75 / 42.07 -> **100%, K10, w0.85: 71.31 / 60.49** (+13.6 mAP). Pure reranker (w1.0) 70.20. Gain grows with budget and does not saturate: router 20% 62.38, 35% 65.36, 75% 70.60.
+- **val_syn_18x**: 95.09 / 92.10 -> 97.72 / 96.50 (K10, w0.7). Val saturates at margin-35%, but real data does not, and on real data the multi-signal router beats margin-only routing (+0.9 to +1.4 at 20-35%). The val best-w (0.7) differs from the real best-w (0.85): select on ucc.
+- K (1,500 ucc q, w0.85): K10 73.70 -> K15 75.45 -> K20 76.32. Resolution (300 val q): 384 -> 768 px +0.8 mAP / +1.0 R@1; no-op on ucc (320x240 frames). PAB2026 frames are 663x361, so use 768.
+- Gate 3 ("substantial gain at <=35% budget") passes (+7.6 mAP at 35%), but 100% routing is cheap (PAB2026 = 20k pairs, ~25 min L4 at 768) and is +6 mAP better, so the submission uses 100%. The routing budget remains a Pareto/ablation axis.
+- Decision: M3 submission = 100% routing, K20, w0.85, 768 px. PAB2026 ranks 11-20 at 768 px are scoring on L4.
+- Colab ops: T4 eval_stage1 with 8 workers on 2 vCPU / 12 GB got OOM-killed (ucc); use `--workers 2` on T4. `colab exec` times out while the T4 kernel is saturated.
+
+## 2026-12-14 - M3 PAB2026 submission file ready (not submitted)
+- PAB2026 ranks 1-20 scored at 768 px on L4 (39,560 pairs; 68.6 ms/pair, 4.8 GB peak). `runs/sub_m3_k20_w085_ms768/answer.zip` (M2 Stage 1 + 100% routing, K20, w0.85, 768 px): valid 1978 x 10, 605 top-1 flips vs M2, unique top-1 1856 (M2: 1786).
+- Fallbacks built: `runs/sub_m3_k10_w07` (384 px, K10, w0.7). 384 vs 768 at K10/w0.85: top-1 agree 1781/1978; 768 has more unique top-1s (1860 vs 1842).
+- Colab sessions stopped; 8.5 CU used this phase (529.37 left). Awaiting a go-ahead to submit (quota: 4/day).
+
+## 2026-12-14 - PAB2026 eval-server score: M3 91.02 mAP (+12.9 over M2)
+- Submitted `runs/sub_m3_k20_w085_ms768/answer.zip` as **M3_K20_w085** (M2 Stage 1 + Qwen3-VL-Reranker-2B on 100% of queries, K=20, blend w=0.85, 768 px).
+- Server: **mAP 91.02 / R@1 86.35 / R@5 96.41 / R@10 97.07** (half split: mAP 90.78).
+- vs M2_WiSE_b1 78.08 / 67.34 / 91.35 / 94.79 => +12.9 mAP, +19.0 R@1. Consistent with ucc (+13.6 mAP at K10, +17.3 at K20 on 1,500 q); offline tiers keep tracking the server.
+- Fallback `runs/sub_m3_k10_w07` not submitted (keeps quota). User gave a standing go-ahead to submit without asking.
+
+## 2026-12-15 - Model sharing on HF Hub: m1/m2 public with model cards
+- Decision (user): make the model repos public so teammates can pull them without tokens. `tungnguyenlam/cvaicity-m1` and `cvaicity-m2` are now public, and anonymous download is verified. The dataset `CVaicity` stays gated=manual.
+- `tungnguyenlam/cvaicity-m3` stays **private**. It has no weights (the Qwen3-VL-Reranker-2B is used off the shelf), only rerank score caches, including PAB2026 test-set scores. Making it public would publish test predictions during the challenge.
+- New `configs/hf_models.yaml` (registry: repo, base model, train/inference notes, mAP/R@1 per tier, taken from the entries above) and `scripts/hf_models.py` (`list` / `pull` / `push` / `card` / `visibility`). Model cards are generated from the registry. Tests: `tests/test_hf_models.py` 2/2 pass.
+- Checkpoints hold `trainable_state_dict` (adapters + heads, no backbone), optimizer/scheduler state and `config`: m1 22 MB, m2 52 MB.
+- README: new "Trained Models (Hugging Face Hub)" section.
+
+## 2026-12-15 - All models in one HF repo: tungnguyenlam/cvaicity-models (public)
+- Decision (user): use one repo for all models instead of one repo per model. It replaces the per-model setup from the previous entry.
+- New public `tungnguyenlam/cvaicity-models` with `m1/` and `m2/` (13 checkpoints each + config.yaml + metrics.jsonl, 287 MB / 680 MB). Files were copied from `cvaicity-m1/-m2`, and all 30 LFS SHA-256 hashes match. The root README indexes the models (generated from the registry), and each folder has its own card.
+- `configs/hf_models.yaml`: top-level `hub_repo`, and the registry keys are the folder names. `scripts/hf_models.py`: `list` / `pull` / `push` (into `<key>/`) / `cards` / `visibility` (whole repo). Anonymous `pull m2` is verified.
+- `train.py`: new `--hub-subdir`, so a run mirrors into a folder of the shared repo. `colab_phase3.sh` now fetches M2 from the new repo. Tests 41/41.
+- `cvaicity-m1/-m2` still exist (public, now duplicates); deleting them is pending user OK. `cvaicity-m3` (PAB2026 rerank caches, no weights) stays private.
+
+## 2026-12-15 - Old per-model HF repos deleted; stale docs updated
+- With user OK: deleted `tungnguyenlam/cvaicity-m1` and `cvaicity-m2`. Right before deleting, I re-checked that all 30 files exist in `cvaicity-models` with the same SHA-256. Remaining cvaicity model repos: `cvaicity-models` (public) and `cvaicity-m3` (private rerank caches).
+- `docs/implementation_plan.md`: run mirroring now points at `cvaicity-models` + `--hub-subdir`, mirrored every 250 steps.
+- `docs/figures/ortho_cas_contributions.md` (Dec 10 snapshot that said M1-M4 were untrained) is updated with the measured M1/M2/M3 results and HF links. Changes: status lines (e) in 3.5-3.12, 3.13, 3.15, 3.18; M1/M2/M3 rows in table 5A; section 7 status column; cheat sheet #10; self-check Q8. Recorded findings: beta=1.0 best (frozen anchor does not help), M3 used 100% routing at K20, z-score blend instead of Platt, and the per-component ablations and M4 are still open.
+- Older WORKLOG entries still name the deleted repos; they are left as history.
+
+## 2026-12-20 - Phase 4 M4 (M3 + CH-SIA): PAB2026 server 92.60 mAP (+1.58 over M3)
+- New `solve_chsia_candidates` (per-query candidate lists, sparse min-weight matching when slack > 0; `solve_chsia` now wraps it, matches dense output), `src/assignment/m4.py` (CH-SIA pick moves to rank 1, rest keeps M3 order), `scripts/eval_assign.py` (`sweep` / `export`), `submit_eval.py --scores N` (reads results + quota). Tests 44/44 (`tests/test_phase4_m4.py`).
+- Offline sweep (CPU, solve 7-30 ms): ucc K10 M3 71.31 -> M4 74.52-74.69 (+3.2 to +3.4); ucc first 1,500 q K20 76.32 -> 79.44; val_syn_18x +0.05 (already ~saturated, 999/1000 unique top-1).
+- Decision: M4 = K20, w0.7, k_assign 10, assign on the fused z-blend, temp 0.3, slack 3.0, entropy-weighted. Raw-logit assignment hurt val (-0.9), and k_assign 3 was too shallow.
+- Submitted `runs/sub_m4_k20_w07_ka10/answer.zip` as **M4_CHSIA_k20**: **mAP 92.60 / R@1 89.33 / R@5 96.51 / R@10 97.07** (half 92.12). vs M3 91.02 / 86.35. Unique top-1 1978/1978; 181 top-1 changes vs the submitted M3.
+- Ablations: (e) entropy weighting vs unweighted gives +0.06 to +0.22, so the gain comes from injectivity itself. Slack 0 / 3 / 10 are equivalent. M2 + CH-SIA without a reranker: ucc +7.2 mAP.
+- Confound: w also changed (0.85 -> 0.7); offline, M3 at w0.7 alone is worse, so the gain is attributed to CH-SIA.
+- Report: `runs/assign/phase4_summary.md`. Next: remaining Phase 4 component ablations (a-d, f) and the full B0 -> M4 table.
+
+## 2026-12-21 - Report v1.3: progress section with measured B0 -> M4 numbers
+- Pulled `origin/main` (3c3a81a, Trong Do: `docs/drafts/v0`, `v1.1`, `v1.2`) by fast-forward. New `docs/drafts/v1.3/` = v1.2 + progress update; builds with `tectonic` (4 pages, v1.2 was 3).
+- Added Sec. 5 "Progress & Results" with Table 2 (val / ucc / server mAP, R@1/5/10 for B0, B1, M1-M4), the per-stage findings, deviations from the proposal (beta=1, 100% routing, z-blend instead of Platt, ucc instead of PAB2025 test), and the remaining work.
+- Table 1: the 90.89 frozen SigLIP2 row is now marked as the number SMART Lab reported, with our measured 42.38 next to it. The 94-97 target is replaced by measured M3 91.02 / M4 92.60. The abstract, hardware paragraph (A100 training, peak 20.3 GB) and milestones are updated.
+
+## 2026-12-21 - Report v1.3: internal names replaced with plain descriptions
+- User feedback: the report must not use team-only names. In `docs/drafts/v1.3`, B0/B1/M1-M4 are now cumulative method names ("Frozen SigLIP2", "+ DoRA fine-tuning", ..., "+ collision-aware assign."). "Server" is now Test (PAB2026), `val_syn_18x` is Synthetic val and `ucc` is Real val (the real-camera PAB2025 subset), each defined once.
+- Pilot audit codes (Exp 1/1B/2A/2B/2C/3), code identifiers (`sentence_window_score_mean_max`, `hard_i`/`hard_c`) and "Visual Duel"/"Gate 3" are replaced by descriptions. Rule from now on: no internal run ids or config names in the report.
+- Also corrected a fact: the ladder had said B1 = long-query + QB-Norm, but QB-Norm was never used. It is now listed under "Changes from the proposal". Still 4 pages; builds with tectonic.
