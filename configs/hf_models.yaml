@@ -1,0 +1,44 @@
+# Registry of team models on the Hugging Face Hub, used by scripts/hf_models.py.
+# All models live in ONE public repo (hub_repo), one folder per registry key (m1/, m2/, ...).
+# Add an entry when a run is worth sharing, then run:
+#   python scripts/hf_models.py push <name> --run-dir runs/<name>
+# Scores are copied from WORKLOG.md. Keep them in sync when a model is re-evaluated.
+
+code_repo: https://github.com/tungnguyenlam/cv-aicity-track4
+dataset_repo: tungnguyenlam/CVaicity
+hub_repo: tungnguyenlam/cvaicity-models
+
+models:
+  m1:
+    title: "M1: SigLIP2 + vanilla DoRA (Stage 1)"
+    base_model: google/siglip2-so400m-patch14-384
+    summary: >-
+      Dual-encoder text-to-image person retrieval for AI City Challenge 2026 Track 4. DoRA adapters
+      (r=16, alpha=32) on the top 6 attention blocks of both SigLIP2 towers, trained with InfoNCE plus
+      mined counterfactual negatives.
+    checkpoint: checkpoint_latest.pt
+    train: "2 epochs, 3,124 steps, 200k-image core-set + mined counterfactual twins, bf16, A100 (1 h 30 m, 11.7 GB peak)"
+    inference: "lowercased captions + sentence-window long-query fusion (B1)"
+    predict_args: "--checkpoint runs/m1/checkpoint_latest.pt"
+    results:  # mAP / R@1
+      val_syn_18x: [92.37, 88.00]
+      ucc (PAB2025 real): [55.31, 39.66]
+      PAB2026 eval server: [76.69, 65.72]
+
+  m2:
+    title: "M2: SigLIP2 + WiSE-Ortho-DoRA (Stage 1, best single encoder)"
+    base_model: google/siglip2-so400m-patch14-384
+    summary: >-
+      M1 plus orthogonalized appearance/action heads, a text-conditioned alpha gate and WiSE-FT
+      composition with the frozen embedding. Use beta=1.0 at inference (the frozen anchor only dilutes).
+    checkpoint: checkpoint_latest.pt
+    train: "2 epochs, 3,124 steps, same data as M1, bf16, A100 (2 h 43 m, 20.3 GB peak)"
+    inference: "beta=1.0, lowercased captions + sentence-window long-query fusion (B1)"
+    predict_args: "--checkpoint runs/m2/checkpoint_latest.pt --beta 1.0"
+    results:
+      val_syn_18x: [94.99, 91.90]
+      ucc (PAB2025 real): [57.83, 42.22]
+      PAB2026 eval server: [78.08, 67.34]
+    notes: >-
+      Stage 1 of the M3 submission (PAB2026 91.02 mAP), which reranks M2's top 20 with the off-the-shelf
+      Qwen/Qwen3-VL-Reranker-2B (no fine-tuning, so no weights of ours).

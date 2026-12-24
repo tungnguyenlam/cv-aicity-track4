@@ -50,3 +50,20 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 ```
+
+## Trained Models (Hugging Face Hub)
+
+All team models are in one public repo, [tungnguyenlam/cvaicity-models](https://huggingface.co/tungnguyenlam/cvaicity-models), with one folder per model. The repo README indexes every model, each folder has its own card, and `configs/hf_models.yaml` is the registry the cards are built from. You don't need a token to download.
+
+| folder | model | PAB2026 server mAP |
+|---|---|---|
+| `m1/` | SigLIP2 + vanilla DoRA | 76.69 |
+| `m2/` | SigLIP2 + WiSE-Ortho-DoRA (beta 1.0) | 78.08 (Stage 1 of M3, 91.02 with the reranker) |
+
+```bash
+python scripts/hf_models.py list                 # what is on the Hub
+python scripts/hf_models.py pull m2              # -> runs/m2/checkpoint_latest.pt (+ config.yaml, metrics.jsonl)
+python scripts/predict_pab2026.py --checkpoint runs/m2/checkpoint_latest.pt --beta 1.0 --out-dir runs/sub_m2
+```
+
+To add a model, first add an entry to `configs/hf_models.yaml`. Then run `python scripts/hf_models.py push <key> --run-dir runs/<key>`, which uploads into `<key>/` and refreshes all cards. Pushing needs `HF_TOKEN` with write access, set in `.env`. A training run can also mirror straight into the shared repo with `--hub-repo tungnguyenlam/cvaicity-models --hub-subdir <key>`.

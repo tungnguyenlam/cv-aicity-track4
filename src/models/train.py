@@ -55,6 +55,7 @@ class TrainConfig:
     output_dir: str = "runs/m2_wise_ortho_dora"
     resume: str | None = None
     hub_repo: str | None = None
+    hub_subdir: str | None = None
     dtype: str = "bfloat16"
     epochs: int = 2
     batch_size: int = 32
@@ -433,8 +434,14 @@ def build_cosine_scheduler(
     return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
 
 
-def mirror_to_hf_hub(output_dir: Path, hub_repo: str, token: str | None = None) -> None:
-    """Upload checkpoints, metrics, and config to a Hugging Face Hub repository."""
+def mirror_to_hf_hub(
+    output_dir: Path, hub_repo: str, token: str | None = None, path_in_repo: str | None = None
+) -> None:
+    """Upload checkpoints, metrics, and config to a Hugging Face Hub repository.
+
+    ``path_in_repo`` puts the run in a folder of a shared repo (e.g. the team repo
+    ``tungnguyenlam/cvaicity-models`` with one folder per model). A missing repo is created private.
+    """
     from huggingface_hub import HfApi
 
     api = HfApi(token=token)
@@ -443,6 +450,7 @@ def mirror_to_hf_hub(output_dir: Path, hub_repo: str, token: str | None = None) 
         folder_path=str(output_dir),
         repo_id=hub_repo,
         repo_type="model",
+        path_in_repo=path_in_repo,
         allow_patterns=["*.pt", "*.jsonl", "*.yaml"],
     )
 
@@ -560,6 +568,7 @@ def run_training_steps(
     scaler: torch.amp.GradScaler | None = None,
     hub_repo: str | None = None,
     hub_token: str | None = None,
+    hub_subdir: str | None = None,
 ) -> dict[str, Any]:
     """Execute training epochs/steps with AMP, grad accumulation, JSONL logging, and checkpointing."""
     if grad_accum <= 0:
@@ -683,7 +692,7 @@ def run_training_steps(
                     global_step=global_step,
                 )
                 if hub_repo:
-                    mirror_to_hf_hub(out_path, hub_repo, token=hub_token)
+                    mirror_to_hf_hub(out_path, hub_repo, token=hub_token, path_in_repo=hub_subdir)
 
             if max_steps is not None and global_step >= max_steps:
                 stop_early = True
@@ -731,7 +740,7 @@ def run_training_steps(
             global_step=global_step,
         )
         if hub_repo:
-            mirror_to_hf_hub(out_path, hub_repo, token=hub_token)
+            mirror_to_hf_hub(out_path, hub_repo, token=hub_token, path_in_repo=hub_subdir)
 
     return {
         "global_step": global_step,
@@ -856,6 +865,7 @@ def train_from_config(cfg: TrainConfig) -> dict[str, Any]:
         start_step=start_step,
         scaler=scaler,
         hub_repo=cfg.hub_repo,
+        hub_subdir=cfg.hub_subdir,
     )
 
 
@@ -876,6 +886,8 @@ def parse_args(argv: Sequence[str] | None = None) -> TrainConfig:
     parser.add_argument("--output-dir", type=str, default="runs/m2_wise_ortho_dora")
     parser.add_argument("--resume", type=str, default=None)
     parser.add_argument("--hub-repo", type=str, default=None)
+    parser.add_argument("--hub-subdir", type=str, default=None,
+                        help="Folder inside --hub-repo, e.g. --hub-repo tungnguyenlam/cvaicity-models --hub-subdir m4.")
     parser.add_argument("--dtype", type=str, default="bfloat16", choices=["bfloat16", "float16", "float32"])
     parser.add_argument("--epochs", type=int, default=2)
     parser.add_argument("--batch-size", type=int, default=32)
@@ -916,6 +928,7 @@ def parse_args(argv: Sequence[str] | None = None) -> TrainConfig:
         output_dir=ns.output_dir,
         resume=ns.resume,
         hub_repo=ns.hub_repo,
+        hub_subdir=ns.hub_subdir,
         dtype=ns.dtype,
         epochs=ns.epochs,
         batch_size=ns.batch_size,
