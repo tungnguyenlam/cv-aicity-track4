@@ -289,3 +289,62 @@
 - User feedback: the report must not use team-only names. In `docs/drafts/v1.3`, B0/B1/M1-M4 are now cumulative method names ("Frozen SigLIP2", "+ DoRA fine-tuning", ..., "+ collision-aware assign."). "Server" is now Test (PAB2026), `val_syn_18x` is Synthetic val and `ucc` is Real val (the real-camera PAB2025 subset), each defined once.
 - Pilot audit codes (Exp 1/1B/2A/2B/2C/3), code identifiers (`sentence_window_score_mean_max`, `hard_i`/`hard_c`) and "Visual Duel"/"Gate 3" are replaced by descriptions. Rule from now on: no internal run ids or config names in the report.
 - Also corrected a fact: the ladder had said B1 = long-query + QB-Norm, but QB-Norm was never used. It is now listed under "Changes from the proposal". Still 4 pages; builds with tectonic.
+
+## 2026-12-23 - Rerank v2 (aspect + listwise) code and Colab notebook; local smoke on val_syn_18x
+- Scope: rerank only; Stage 1 (M2 top-20) and CH-SIA unchanged. Same model sizes: Qwen3-VL-Reranker-2B (pointwise) and Qwen3-VL-2B-Instruct (query parse + listwise).
+- New: `src/rerank/query_parse.py` (query -> appearance/action/scene JSON, falls back to the caption), `src/rerank/aspect.py` (batched `r_full`/`r_app`/`r_act`, one JSONL cache per aspect, M3 caches reused as `full`), `src/rerank/listwise.py` (top-5 in one prompt, 5 cyclic rotations, digit logits), `src/rerank/fusion.py` (z / RRF fusion, exact mAP with Stage-1 `gt_rank`), `scripts/dump_stage1_cands.py` (M2 top-K + `e_app`/`e_act`), `notebooks/rerank_v2_colab.ipynb`, `tests/test_rerank_v2.py` (12 pass; suite 42 pass).
+- `cvaicity-m3` holds rerank caches only (no candidate files / Stage-1 scores). UCC cache is complete at K20 only for the first 1,500 queries -> notebook default = UCC dev 1,500 q, baseline M3 K20 w0.85 = 76.32.
+- Local A40 (shared, 100% busy) checks: M2 val_syn_18x via the dump script mAP 95.23 / R@1 92.40 (logged 95.09 / 92.10); batched vs single reranker logits differ <= 0.07 (bf16); first parse prompt invented attributes and returned nested JSON (2/4 ok) -> one-shot prompt + flattening: 16/16 ok, no invented attributes.
+- 40-query val e2e: val is saturated (M3 100%); alone: r_app 82.98, r_act 88.00, e_app 73.17, e_act 38.54 mAP (embedding action score is weak); listwise-only top-5 R@1 85.0 vs 100 -> early sign that zero-shot 2B listwise may not beat pointwise; decide on UCC.
+- Speed on the shared A40: 160 ms/pair pointwise (384 px), 2.6 s/query listwise (5 x 5 images), parse 0.7 s/query, peak 5.3 GB.
+
+## 2026-12-23 - Rerank v2 on UCC dev (1,500 q, K20, 384 px, Colab L4): no gain over M3
+- Run: `notebooks/rerank_v2_colab.ipynb` (parse prompt v2: appearance without pose/place). Weights chosen on half A (750 q), reported on half B (750 q).
+- M3 reproduced: all 76.17 mAP (logged 76.32; 2.7% of top-20 pairs differ from the original M2 run and were rescored). Half B: M2 56.87 / M3 77.09 mAP.
+- R4 fusion (s1, r_full, r_app, r_act, e_app, e_act; z and RRF): best on A = M3 weights, every non-zero r_app / r_act / e_* weight lowers A mAP -> aspect prompts add no information over the full-caption reranker on UCC.
+- R5 listwise top-5 (Qwen3-VL-2B-Instruct, 5 rotations): w 0.25 -> B 76.59 (-0.5), w 1.0 -> 70.66, listwise only 60.23 -> zero-shot 2B listwise is clearly worse than pointwise. Final half B: 76.59 vs M3 77.09.
+- Parse: 1,489/1,500 ok, but on captions with no person the model can copy the one-shot example (q329: "a man in a red coat..."). Needs a guard if parsing is kept.
+- Speed L4: 31-32 ms/pair pointwise, 0.55 s/query listwise, peak 6.3 GB.
+- Rules out zero-shot aspect decomposition and zero-shot 2B listwise as M3 upgrades; M3/M4 stay. Next candidates: error analysis (same-video sibling frames), fine-tuning the reranker on hard negatives.
+
+## 2026-12-23 - Rerank K and instruct sweep on UCC dev (1,500 q, 384 px, Colab L4)
+- Notebook `notebooks/rerank_k_instruct_colab.ipynb`; M2 Stage-1 top-50, M3 prompt, fused z(rerank) + w_s1 z(s1); w_s1 and choices picked on half A, reported on half B. L4 speed: 34-35 ms/pair.
+- GT inside top-K: 87.0 (K10), 91.6 (K20), 93.4 (K30), 94.5 (K40), 95.4 (K50).
+- Exp 1, half-B mAP: K10 74.33, K20 77.09 (current M3), K30 77.73, K40 77.86, K50 78.41 (w_s1 0.10; 78.68 at w_s1 0.15). R@1 67.07 -> 68.00, R@10 91.20 -> 93.60. Gain grows with every K step, so K50 is ruled in.
+- Exp 3 (first 500 q, K20, 5 instructs): half A gave a near tie (i2_cctv_match 79.60, i1_official 79.54, i0 79.35) and picked i2; half B: i0 77.11, i1 78.59, i2 76.96, i3 77.65, i4 77.45. All 500 q: i0 78.23, i1 79.06 (33 better / 23 worse top-1 vs i0).
+- Exp 3b (i2 on all 1,500 q): no gain (K50 B 78.21 vs i0 78.41). The A split was too small (250 q) to pick an instruct; i1_official (Qwen's default instruct) is the only candidate left and needs a held-out check on queries 500-1,500.
+- Next: score i1_official at K50 on all 1,500 q and judge on q 500-1,500 only; if K50 holds, rescore PAB2026 ranks 21-50 at 768 px (1,978 x 30 = 59k pairs) and rerun M4.
+
+## 2026-12-24 - Reranker LoRA fine-tuning pipeline (M3-FT) for an H100 box
+- Decision: training-free M3 changes are near their limit (K50 +1.3 B mAP on ucc, instruct inconclusive); next lever is fine-tuning Qwen3-VL-Reranker-2B (same size) on the 200k core-set.
+- New `src/rerank/finetune.py`, `scripts/train_reranker.py`, `scripts/eval_reranker.py`, `scripts/h100_reranker.sh`, guide `docs/reranker_training.md`, tests `tests/test_rerank_finetune.py`.
+- Groups of 1 positive + 7 negatives (1 counterfactual twin p=0.5, 1 random, rest from frozen SigLIP2 caption->image top-32 with caption cos < 0.9 and image cos < 0.97 guards); softmax CE on the M3 yes-no logit with the M3 prompt, so the output is a drop-in reranker. CCTV degradation p=0.5. LoRA r16/a32 on LM projections, vision frozen. Defaults: 60k anchors, 16 groups/step, 3,750 steps, lr 1e-4.
+- Checked locally on a shared A40 with val tars and fake embeddings: train, resume, merge, adapter == merged scores (max diff 0.0), eval script end to end; suite 52 passed, 3 skipped. Speed and metrics on real data not measured yet.
+- Success rule: ucc half-B mAP at K50 >= base + 1.0 and val_syn_18x not lower.
+
+## 2026-12-24 - H100 guide: Drive work folder download (PAB2025 ucc + ucc candidates)
+- New `scripts/fetch_drive_work.py` + `h100_reranker.sh drive`: gdown the Colab work folder (`cvaicity_rerank_v2`, ~380 MB) from `DRIVE_FOLDER_URL` in `.env` (link not in git), lay out `data/PAB2025` (ucc) and `runs/cands/` (M2 top-50 for ucc q 0-1,499, M2 ucc features, zero-shot L4 scores).
+- Tested in a temp dir: 5,320 ucc rows, 0 missing images; L4 base cache covers 75,000/75,000 candidate pairs. `eval` takes `REUSE_BASE=1` to skip rescoring the base model.
+- `docs/reranker_training.md` now lists every Drive file, its format and whether the H100 run uses it.
+- Note: the Drive folder is shared as "anyone with the link" and holds PAB2025 ucc (research-only); restrict it after the H100 run has downloaded it.
+
+## 2026-12-24 - Drive work folder -> gated HF `hieuclc/public/data/` (user decision)
+- Decision (user): PAB2025 ucc + ucc candidate/caption files may live in `hieuclc/public` because the repo is gated (manual review), as `tungnguyenlam/CVaicity` already is. Earlier risk note (AI City / PAB terms may limit redistribution even when gated) still applies.
+- New `notebooks/drive_to_hf.ipynb` (Colab): uploads `MyDrive/cvaicity_rerank_v2/` (`UPLOAD="needed"`: ucc.zip, ucc.json, cands_ucc_n1500_k50.json, img_ucc_m2.npz, rerank_ucc_full_ms384.jsonl, 331 MB; or `"all"`, 369 MB) to `data/`, refuses ucc files if the target is public and not gated, then checks sizes.
+- `scripts/fetch_drive_work.py` reads `HF_WORK_REPO` (HF copy, preferred) before `DRIVE_FOLDER_URL`; guide updated. HF branch not run yet (data/ not uploaded).
+
+## 2026-12-24 - M3-FT run m3ft_r16 on H100: ucc K50 half-B mAP 78.28 -> 80.90 (+2.62), rule passed
+- Run `m3ft_r16`: guide defaults (60k anchors, 3,750 steps, 16 groups/step, lr 1e-4, LoRA r16 LM-only, 384 px); micro-batch 4 x accum 4 (8 and 16 groups OOM on 80 GB). 2.43 s/step, 45.6 GB VRAM, 3.5 h train, job total 3.79 GPU-h on 1 H100.
+- Train val (500 anchors): acc/MRR 94.8/96.97 (step 0) -> 98.2/98.78 (step 3750).
+- ucc (1,500 q, M2 top-50, base rescored on H100, w_s1 on half A): B_mAP base -> ft: K10 73.58 -> 74.19, K20 76.56 -> 78.01, K30 76.96 -> 79.63, **K50 78.28 -> 80.90 (paired bootstrap 95% CI +1.19..+4.04)**; K50 B_R@1 68.00 -> 71.47. Notebook fusion (0.85 r): K50 78.35 -> 80.76.
+- val_syn_18x (1,000 q, K20): B_mAP 97.50 -> 98.25, B_R@1 96.2 -> 97.4. Decision rule (ucc K50 >= base + 1.0, val not lower): passed. Keep `adapter_final/` + `merged/`.
+- Checkpoints on ucc K50 B_mAP: 1000 78.94, 1250 79.55, 2000 80.50, 2500 81.52, 3000 79.80, final 80.90; half A is flat (78.1-78.3), so pick the final model, not the half-B best.
+- Noise: L4 vs H100 base scores (mean |diff| 0.04 logit) already move K50 B_mAP by 0.67 -> report CIs from now on. Score ensembles (base+ft, checkpoint average) do not beat the final model (80.38 / 80.74): ruled out.
+- Code: `chat_inputs(device=)` + `BatchedPointwiseScorer` preprocess images on the GPU (identical pixels, ~56 -> ~152 pairs/s on ucc). Training collation unchanged.
+- Report: `runs/m3ft_r16/report_m3ft_r16.md`. Next: PAB2026 test at 768 px once the Phase 3-4 M3/M4 scripts are in the repo.
+
+## 2026-12-24 - Reranker SFT: merged model checked; HF PR opened to cvaicity-models
+- Source: `hieuclc/public` `experiments/m3ft_r16/` (H100 run above). SHA256 of merged `model.safetensors`, `tokenizer.json` and the adapter match the Hub.
+- Merged weights = base + (alpha/r)·B·A exactly on all 196 LoRA targets (max diff 0); 429 other tensors identical. On 20 val_syn_18x queries x K10: merged and adapter scores identical; logits much wider than base (GT ~+9.5, others ~-27.5 vs +1.6 / -0.5). z-score fusion unaffected; a softmax/temperature step tuned on base logits (CH-SIA in M4) must be re-tuned.
+- Applied the H100 GPU-preprocessing patch (`chat_inputs(device=)`, `BatchedPointwiseScorer`) locally, not committed: identical logits to the CPU path (max diff 0.0); suite 52 passed, 3 skipped.
+- New HF folder name (no m-numbers): `qwen3-vl-reranker-2b-sft/` (merged model + README + `training/`). First PR attempt got 403 (token lacked the external-PR permission); after the user added it: PR https://huggingface.co/tungnguyenlam/cvaicity-models/discussions/1 (open, 22 files, `model.safetensors` sha256 matches; root README table + tags updated; main untouched until merged).

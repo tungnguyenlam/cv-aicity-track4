@@ -30,3 +30,6 @@ outputs/
 .env
 .env.*
 .DS_Store
+
+# hieu local files
+notebooks/
