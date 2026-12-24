@@ -121,6 +121,7 @@ def load_val_syn(manifest: Path, tar_dir: Path) -> dict[str, Any]:
         "captions": [q["caption"] for q in qs],
         "gt": [int(q["gt_gallery_idx"]) for q in qs],
         "items": items,
+        "gallery_ids": [str(g["image_id"]) for g in m["gallery"]],
         "groups": {"anomaly": np.array([bool(q["is_anomaly"]) for q in qs])},
     }
 
@@ -133,6 +134,7 @@ def load_ucc(pab_root: Path) -> dict[str, Any]:
         "captions": caps,
         "gt": list(range(len(rows))),
         "items": items,
+        "gallery_ids": [str(r["image"]) for r in rows],
         "groups": {"anomaly": np.array([r["class"] != "Normal" for r in rows])},
     }
 
@@ -268,6 +270,58 @@ def make_encode_fn(tc: TextCache, beta: float | None):
     return fn
 
 
+def component_encode_fn(tc: TextCache, part: str):
+    """Query vectors that keep only one M2 component (``app`` or ``act``), for subspace disagreement."""
+
+    def fn(texts: list[str]) -> np.ndarray:
+        f = tc.get(texts)
+        z = np.zeros_like(f["t0"])
+        if part == "app":
+            return np.concatenate([z, f["z_app"], np.zeros_like(f["z_act"])], axis=1)
+        return np.concatenate([z, np.zeros_like(f["z_app"]), f["z_act"]], axis=1)
+
+    return fn
+
+
+def stage1_candidates(
+    sims: np.ndarray,
+    qids: list[str],
+    gids: list[str],
+    caps: list[str],
+    tokenizer,
+    k: int,
+    gt: list[int] | None = None,
+    sims_app: np.ndarray | None = None,
+    sims_act: np.ndarray | None = None,
+    raw_caps: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Top-``k`` Stage-1 candidate records (``candidates_topK.json`` contract) for routing / reranking.
+
+    Adds ``gt_gallery_id`` / ``gt_rank`` (1-based rank in the full gallery) when ``gt`` is given, so the
+    offline reranking sweep can compute exact mAP for queries whose GT lies outside the top ``k``.
+    """
+    from src.rerank.router import compute_subspace_disagreement
+    from src.retrieval.search import build_candidates_records
+
+    order = np.argsort(-sims, axis=1)[:, :k]
+    top_scores = np.take_along_axis(sims, order, axis=1)
+    disagree = None
+    if sims_app is not None and sims_act is not None:
+        disagree = compute_subspace_disagreement(sims_app, sims_act, top_k=5)
+    tok_lens = [len(tokenizer.encode(c, add_special_tokens=True)) for c in caps]
+    recs = build_candidates_records((top_scores, order), qids, gids, tok_lens=tok_lens,
+                                    subspace_disagree=disagree, top_k=k)
+    for i, r in enumerate(recs):
+        r["caption"] = caps[i]
+        if raw_caps is not None:
+            r["caption_raw"] = raw_caps[i]
+        if gt is not None:
+            g = int(gt[i])
+            r["gt_gallery_id"] = str(gids[g])
+            r["gt_rank"] = int((sims[i] > sims[i, g]).sum()) + 1
+    return recs
+
+
 def gallery_matrix(feats: dict[str, np.ndarray], wise: bool) -> np.ndarray:
     if not wise:
         return feats["emb"].astype(np.float32)
@@ -292,6 +346,7 @@ def subsample(data: dict[str, Any], n: int, n_distractors: int = 200) -> dict[st
         "captions": data["captions"][:n],
         "gt": [remap[g] for g in data["gt"][:n]],
         "items": [data["items"][g] for g in keep],
+        "gallery_ids": [data["gallery_ids"][g] for g in keep],
         "groups": {k: v[:n] for k, v in data["groups"].items()},
     }
 
@@ -315,10 +370,15 @@ def main() -> None:
     p.add_argument("--bs", type=int, default=64)
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--image-size", type=int, default=384)
+    p.add_argument("--dump-topk", type=int, default=0,
+                   help="Also write cands_<ds>.json: top-K Stage-1 candidates (lowercased + B1, --dump-beta).")
+    p.add_argument("--dump-beta", type=float, default=1.0, help="wise_ortho_dora beta for --dump-topk.")
     p.add_argument("--smoke", type=int, default=0, help="Keep N queries + their GT + 200 distractors (pipeline check).")
     args = p.parse_args()
 
     dev = torch.device("cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu"))
+    if dev.type == "cuda" and args.dtype == "bfloat16" and not torch.cuda.is_bf16_supported(including_emulation=False):
+        args.dtype = "float16"  # pre-Ampere GPU (T4)
     dtype = resolve_torch_dtype(args.dtype) if dev.type == "cuda" else torch.float32
     name = args.name or (Path(args.checkpoint).stem if args.checkpoint else "frozen")
     out_dir = Path(args.out_dir) / name
@@ -362,6 +422,24 @@ def main() -> None:
                     rows.append(row)
                     log(json.dumps(row))
         rows.append({"model": name, "dataset": ds, "image_encode_sec": round(img_sec, 1)})
+
+        if args.dump_topk:
+            caps = [c.lower() for c in data["captions"]]
+            mode = "sentence_window_score_mean_max"
+            sims = compute_long_query_sims(caps, G, enc.tokenizer, make_encode_fn(tc, args.dump_beta if wise else None),
+                                           mode=mode)
+            s_app = s_act = None
+            if wise:
+                s_app = compute_long_query_sims(caps, G, enc.tokenizer, component_encode_fn(tc, "app"), mode=mode)
+                s_act = compute_long_query_sims(caps, G, enc.tokenizer, component_encode_fn(tc, "act"), mode=mode)
+            recs = stage1_candidates(sims, [str(i) for i in range(len(caps))], data["gallery_ids"], caps,
+                                     enc.tokenizer, args.dump_topk, gt=data["gt"], sims_app=s_app, sims_act=s_act,
+                                     raw_caps=list(data["captions"]))
+            meta = {"dataset": ds, "model": name, "checkpoint": args.checkpoint, "beta": args.dump_beta if wise else None,
+                    "long_mode": mode, "text": "lower", "top_k": args.dump_topk, **evaluate(sims, data["gt"], data["groups"],
+                    np.array([r["truncated"] for r in recs]))}
+            (out_dir / f"cands_{ds}.json").write_text(json.dumps({"meta": meta, "records": recs}))
+            log(f"dumped {len(recs)} candidate records -> {out_dir / f'cands_{ds}.json'} ({json.dumps(meta)})")
 
     report = {"model": name, "checkpoint": args.checkpoint, "device": str(dev), "rows": rows}
     (out_dir / "report.json").write_text(json.dumps(report, indent=2))
