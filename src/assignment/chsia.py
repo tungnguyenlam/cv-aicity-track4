@@ -97,6 +97,44 @@ def solve_chsia(
     part_idx = np.take_along_axis(raw_idx, order, axis=1)
     part_scores = np.take_along_axis(raw_scores, order, axis=1)
 
+    return solve_chsia_candidates(
+        part_idx, part_scores, temp=temp, entropy_weighted=entropy_weighted, slack_base=slack_base, _t0=t0
+    )
+
+
+def solve_chsia_candidates(
+    cand_idx: np.ndarray,
+    cand_scores: np.ndarray,
+    temp: float = 0.015,
+    entropy_weighted: bool = True,
+    slack_base: float = 0.0,
+    _t0: float | None = None,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """CH-SIA over per-query candidate lists (no dense ``[N_q, N_g]`` matrix needed).
+
+    Args:
+        cand_idx: ``[N_q, K]`` integer gallery ids per query, sorted by descending score.
+        cand_scores: ``[N_q, K]`` matching scores (any monotone scale; ``temp`` sets the softmax sharpness).
+
+    Semantics match :func:`solve_chsia`. With slack (always feasible) the matching runs on a sparse graph via
+    ``min_weight_full_bipartite_matching``; without slack it uses dense ``linear_sum_assignment``.
+    """
+    if temp <= 0.0:
+        raise ValueError(f"temp must be positive, got {temp}.")
+    if slack_base < 0.0:
+        raise ValueError(f"slack_base must be non-negative, got {slack_base}.")
+    t0 = time.perf_counter() if _t0 is None else _t0
+    part_idx = np.asarray(cand_idx, dtype=np.int64)
+    part_scores = np.asarray(cand_scores, dtype=np.float64)
+    if part_idx.ndim != 2 or part_idx.shape != part_scores.shape or part_idx.size == 0:
+        raise ValueError(f"cand_idx/cand_scores must be matching non-empty 2D, got {part_idx.shape}, {part_scores.shape}.")
+    if not np.all(np.isfinite(part_scores)):
+        raise ValueError("cand_scores must be finite.")
+    order = np.argsort(-part_scores, axis=1, kind="stable")
+    part_idx = np.take_along_axis(part_idx, order, axis=1)
+    part_scores = np.take_along_axis(part_scores, order, axis=1)
+    n_q, kk = part_idx.shape
+
     shifted = (part_scores - part_scores[:, :1]) / temp
     exp_s = np.exp(shifted)
     probs = exp_s / (exp_s.sum(axis=1, keepdims=True) + 1e-12)
@@ -109,35 +147,43 @@ def solve_chsia(
     mapped_cols = inv_cols.reshape(n_q, kk)
 
     regrets = weights[:, None] * (part_scores[:, :1] - part_scores)
-    max_regret = float(np.max(regrets)) if regrets.size > 0 else 0.0
-    big_cost = max(1e6, 100.0 * (max_regret + float(slack_base) + 1.0))
-
-    total_cols = n_c + n_q if slack_base > 0.0 else n_c
-    cost = np.full((n_q, total_cols), big_cost, dtype=np.float64)
-
     row_arange = np.arange(n_q)
-    cost[row_arange[:, None], mapped_cols] = regrets
+    assigned = part_idx[:, 0].copy()
+    slack_used_count = 0
 
     if slack_base > 0.0:
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import min_weight_full_bipartite_matching
+
         # Tiny positive offset ensures uncontested queries strictly prefer Top-1 over slack
         # even when H_hat == 1.0 makes (1 - H_hat) == 0.
         slack_penalties = slack_base * (1.0 - entropy) + 1e-9
-        cost[row_arange, n_c + row_arange] = slack_penalties
-
-    row_ind, col_ind = linear_sum_assignment(cost)
-
-    assigned = part_idx[:, 0].copy()
-    slack_used_count = 0
-    for r, c in zip(row_ind, col_ind):
-        if c < n_c and cost[r, c] < big_cost * 0.5:
-            assigned[r] = int(unique_cols[c])
-        else:
-            assigned[r] = int(part_idx[r, 0])
-            slack_used_count += 1
-
-    # Any unassigned rows (only possible if slack_base == 0 and n_q > n_c) also fall back.
-    if len(row_ind) < n_q:
-        slack_used_count += n_q - len(row_ind)
+        # +1 on every edge: a per-row constant does not change the optimum and keeps explicit zeros as edges.
+        rows = np.concatenate([np.repeat(row_arange, kk), row_arange])
+        cols = np.concatenate([mapped_cols.ravel(), n_c + row_arange])
+        vals = np.concatenate([regrets.ravel(), slack_penalties]) + 1.0
+        graph = coo_matrix((vals, (rows, cols)), shape=(n_q, n_c + n_q)).tocsr()
+        graph.sum_duplicates()
+        row_ind, col_ind = min_weight_full_bipartite_matching(graph)
+        for r, c in zip(row_ind, col_ind):
+            if c < n_c:
+                assigned[r] = int(unique_cols[c])
+            else:
+                slack_used_count += 1
+    else:
+        max_regret = float(np.max(regrets)) if regrets.size > 0 else 0.0
+        big_cost = max(1e6, 100.0 * (max_regret + 1.0))
+        cost = np.full((n_q, n_c), big_cost, dtype=np.float64)
+        cost[row_arange[:, None], mapped_cols] = regrets
+        row_ind, col_ind = linear_sum_assignment(cost)
+        for r, c in zip(row_ind, col_ind):
+            if cost[r, c] < big_cost * 0.5:
+                assigned[r] = int(unique_cols[c])
+            else:
+                slack_used_count += 1
+        # Any unassigned rows (only possible if n_q > n_c) also fall back to their Top-1.
+        if len(row_ind) < n_q:
+            slack_used_count += n_q - len(row_ind)
 
     counts = Counter(assigned.tolist())
     colliding_queries = sum(1 for g in assigned.tolist() if counts[g] > 1)

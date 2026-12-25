@@ -191,6 +191,28 @@ class RerankScoreCache:
         self._entries[(qid, gid)] = entry
         return entry
 
+    def put_many(self, entries: Sequence[Mapping[str, Any]], model_id: str = "") -> None:
+        """Append many ``{query_id, gallery_id, logit, ...}`` entries with one file open."""
+        rows = []
+        for e in entries:
+            logit_val = float(e["logit"])
+            row = {
+                "query_id": str(e["query_id"]),
+                "gallery_id": str(e["gallery_id"]),
+                "logit": logit_val,
+                "prob": float(e["prob"]) if e.get("prob") is not None else _sigmoid(logit_val),
+                "yes_logit": e.get("yes_logit"),
+                "no_logit": e.get("no_logit"),
+                "model_id": str(e.get("model_id", model_id)),
+            }
+            rows.append(row)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.open("a", encoding="utf-8") as handle:
+            handle.write("".join(json.dumps(r) + "\n" for r in rows))
+            handle.flush()
+        for r in rows:
+            self._entries[(r["query_id"], r["gallery_id"])] = r
+
 
 class QwenVLReranker:
     """Wrapper around ``Qwen/Qwen3-VL-Reranker-2B`` using ``yes``/``no`` logit diff."""
@@ -240,7 +262,7 @@ class QwenVLReranker:
         processor = AutoProcessor.from_pretrained(self.model_id, padding_side="left")
         lm = (
             Qwen3VLForConditionalGeneration.from_pretrained(
-                self.model_id, torch_dtype=self.dtype
+                self.model_id, dtype=self.dtype
             )
             .to(self.device)
             .eval()
@@ -326,6 +348,65 @@ class QwenVLReranker:
             "no_logit": no_logit,
             "model_id": self.model_id,
         }
+
+    def score_batch(
+        self,
+        captions: Sequence[str],
+        images: Sequence[Image.Image | str | Path | bytes],
+    ) -> list[dict[str, Any]]:
+        """Score ``(caption_i, image_i)`` pairs in one left-padded forward pass.
+
+        Equivalent to ``score_pair`` per pair (the last position of a left-padded row is the
+        generation-prompt token), but amortises the backbone over the batch.
+        """
+        if len(captions) != len(images):
+            raise ValueError(f"captions ({len(captions)}) and images ({len(images)}) differ in length.")
+        if not captions:
+            return []
+        self.load()
+        return self.score_inputs(self.prepare_inputs(captions, images))
+
+    def prepare_inputs(
+        self,
+        captions: Sequence[str],
+        images: Sequence[Image.Image | str | Path | bytes],
+    ) -> Any:
+        """CPU-side preprocessing for ``score_inputs`` (safe to run in DataLoader workers).
+
+        Needs only the processor, which is loaded on demand without the model.
+        """
+        if self.processor is None:
+            from transformers import AutoProcessor
+
+            self.processor = AutoProcessor.from_pretrained(self.model_id, padding_side="left")
+        ims = [resize_for_qwen3(_coerce_rgb_image(im), max_side=self.max_side) for im in images]
+        texts = [
+            self.processor.apply_chat_template(
+                self.build_messages(cap, im), tokenize=False, add_generation_prompt=True
+            )
+            for cap, im in zip(captions, ims)
+        ]
+        return self.processor(text=texts, images=ims, padding=True, return_tensors="pt")
+
+    def score_inputs(self, inputs: Any) -> list[dict[str, Any]]:
+        """GPU forward on inputs from ``prepare_inputs``; returns one score dict per row."""
+        self.load()
+        assert self.backbone is not None and self.w_yes is not None and self.w_no is not None
+        if hasattr(inputs, "to"):
+            inputs = inputs.to(self.device)
+        with torch.no_grad():
+            hidden = self.backbone(**inputs).last_hidden_state[:, -1].float()
+            yes = (hidden @ self.w_yes).cpu().tolist()
+            no = (hidden @ self.w_no).cpu().tolist()
+
+        out: list[dict[str, Any]] = []
+        for y, n in zip(yes, no):
+            y = y if math.isfinite(y) else 0.0
+            n = n if math.isfinite(n) else 0.0
+            logit = y - n
+            out.append({"logit": logit, "prob": _sigmoid(logit), "yes_logit": y, "no_logit": n,
+                        "model_id": self.model_id})
+        return out
 
     def score_query_candidates(
         self,

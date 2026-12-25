@@ -19,9 +19,18 @@ import torch
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
-from scripts.eval_stage1 import Encoder, TextCache, encode_gallery, gallery_matrix, log, make_encode_fn  # noqa: E402
+from scripts.eval_stage1 import (  # noqa: E402
+    Encoder,
+    TextCache,
+    component_encode_fn,
+    encode_gallery,
+    gallery_matrix,
+    log,
+    make_encode_fn,
+    stage1_candidates,
+)
 from src.eval.submission import export_submission, validate_submission  # noqa: E402
-from src.models.siglip2_wrapper import DEFAULT_SIGLIP2_MODEL_ID, resolve_torch_dtype  # noqa: E402
+from src.models.siglip2_wrapper import DEFAULT_SIGLIP2_MODEL_ID  # noqa: E402
 from src.retrieval.long_query import compute_long_query_sims  # noqa: E402
 
 
@@ -44,7 +53,8 @@ def main() -> None:
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     dev = torch.device("cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu"))
-    dtype = resolve_torch_dtype("bfloat16") if dev.type == "cuda" else torch.float32
+    dtype = (torch.bfloat16 if torch.cuda.is_bf16_supported(including_emulation=False) else torch.float16) \
+        if dev.type == "cuda" else torch.float32
 
     rows = [json.loads(l) for l in Path(args.query_text).read_text().splitlines() if l.strip()]
     qids = [str(r["query_index"]) for r in rows]
@@ -58,8 +68,19 @@ def main() -> None:
     feats = encode_gallery(enc, [("zip", args.gallery_zip, m) for m in members], out / "img_pab2026.npz",
                            args.bs, args.workers, 384)
     G = gallery_matrix(feats, wise)
-    sims = compute_long_query_sims(caps, G, enc.tokenizer, make_encode_fn(TextCache(enc), args.beta if wise else None),
+    tc = TextCache(enc)
+    sims = compute_long_query_sims(caps, G, enc.tokenizer, make_encode_fn(tc, args.beta if wise else None),
                                    mode=args.long_mode)
+    s_app = s_act = None
+    if wise:
+        s_app = compute_long_query_sims(caps, G, enc.tokenizer, component_encode_fn(tc, "app"), mode=args.long_mode)
+        s_act = compute_long_query_sims(caps, G, enc.tokenizer, component_encode_fn(tc, "act"), mode=args.long_mode)
+    recs = stage1_candidates(sims, qids, gids, caps, enc.tokenizer, args.keep, sims_app=s_app, sims_act=s_act,
+                             raw_caps=[r["caption"] for r in rows])
+    (out / "cands_pab2026.json").write_text(json.dumps({
+        "meta": {"dataset": "pab2026", "checkpoint": args.checkpoint, "beta": args.beta if wise else None,
+                 "long_mode": args.long_mode, "text": "raw" if args.no_lower else "lower", "top_k": args.keep},
+        "records": recs}))
     order = np.argsort(-sims, axis=1)[:, : args.keep]
     rankings = {q: [gids[j] for j in order[i]] for i, q in enumerate(qids)}
     (out / f"top{args.keep}.json").write_text(json.dumps(

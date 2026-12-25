@@ -5,6 +5,7 @@ Credentials come from the environment (``AICITY_EVAL_USER`` / ``AICITY_EVAL_PASS
 
     set -a; . ~/.config/aicity-track4/eval_server.env; set +a
     python scripts/submit_eval.py runs/sub_m2_b1/answer.zip --name M2_WiSE_b1
+    python scripts/submit_eval.py --scores 5      # latest results + quota (no submission)
 
 Each call uses one submission from the daily / total quota.
 """
@@ -61,11 +62,28 @@ def tus_upload(s: requests.Session, path: Path, meta: dict[str, str]) -> str:
     return url.rstrip("/").split("/")[-1]
 
 
+def show_scores(limit: int) -> None:
+    """Print the team's latest Track-4 submissions (name, status, full/half scores) and the quota counters."""
+    s, _ = login()
+    data = s.get(f"{BASE}/submission/data/{TRACK}", timeout=60).json()
+    rows = data if isinstance(data, list) else data.get("rows", data.get("data", []))
+    for r in rows[:limit]:
+        sc = r.get("scores") or {}
+        print(json.dumps({"name": r.get("submissionName"), "submittedOn": r.get("submittedOn"),
+                          "status": r.get("statusMessage"), **{k: round(v, 2) for k, v in sc.items()}}))
+    print(s.get(f"{BASE}/submission/count/{TRACK}", timeout=60).text)
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("file", type=Path)
-    p.add_argument("--name", required=True, help="<=15 chars, [A-Za-z0-9_*@# -]")
+    p.add_argument("file", type=Path, nargs="?")
+    p.add_argument("--name", help="<=15 chars, [A-Za-z0-9_*@# -]")
+    p.add_argument("--scores", type=int, metavar="N", help="only list the latest N submissions with scores")
     args = p.parse_args()
+    if args.scores:
+        return show_scores(args.scores)
+    if args.file is None or args.name is None:
+        sys.exit("file and --name are required to submit")
     if not re.fullmatch(r"[\w_*@# -]{1,15}", args.name):
         sys.exit("invalid --name")
 

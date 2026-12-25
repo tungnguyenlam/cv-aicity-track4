@@ -19,7 +19,7 @@ Verified resources (`2026-12-07`): **Colab Pro (`599.23` compute units)** via `c
 
 **Persistence & I/O Rules (`colab-gpu`):**
 1. **Never train over Google Drive FUSE (`drivemount`).** Pack the curated 200k core-set and `val_syn_18x` as monolithic `.tar` (WebDataset) shards on Drive / private Hugging Face Dataset repo; copy and unpack once to `/content/data/` (local NVMe) per session.
-2. **Mirror every training run to Hugging Face Hub** (`--hub_repo <user>/ortho-cas-runs`): auto-push checkpoints (LoRA/DoRA weights, projection heads, optimizer/scheduler, epoch/step, RNG), `metrics.jsonl`, and `config.yaml` every epoch so Colab disconnects resume cleanly with `--resume`.
+2. **Mirror every training run to Hugging Face Hub**, into its own folder of the shared public team repo [`tungnguyenlam/cvaicity-models`](https://huggingface.co/tungnguyenlam/cvaicity-models) (`--hub-repo tungnguyenlam/cvaicity-models --hub-subdir <model>`). It auto-pushes checkpoints (DoRA weights, projection heads, optimizer/scheduler, epoch/step, RNG), `metrics.jsonl` and `config.yaml` every 250 steps, so Colab disconnects resume cleanly with `--resume`. Shared models are listed in `configs/hf_models.yaml`, and teammates fetch them with `python scripts/hf_models.py pull <model>`.
 3. **One-shot vs. Managed:** Use `colab-dispatch --gpu L4 --script ...` for unattended training/inference jobs; use `colab new -s ...` only for interactive debugging and always tear down with `colab stop -s ...`.
 
 ---
@@ -128,7 +128,7 @@ src/
    - Asymmetric loss: $\mathcal{L}_{\text{app}}$ (in-batch InfoNCE with mined counterfactuals masked) + $\lambda_1 \mathcal{L}_{\text{act}}$ (margin/contrastive on mined counterfactuals in $\tilde{z}_{\text{act}}$) + $\lambda_2 \mathcal{L}_{\text{KL}}$ (KL distillation against cached frozen SigLIP2 similarity distribution).
    - Augmentations: mild CCTV random resize/blur/JPEG quality `40–85` only (explicitly **no** query paraphrasing, **no** watermarks, **no** naive ID hard-negatives).
 2. **Train `M1` (Vanilla DoRA baseline, Colab L4 BF16, ~2–3 hrs):**
-   - 2 epochs on 200k core-set (`bs=32 × grad_accum=4 = 128`, cosine LR `1e-4`, warmup 5%, HF Hub checkpoint mirror every 0.5 epoch).
+   - 2 epochs on 200k core-set (`bs=32 × grad_accum=4 = 128`, cosine LR `1e-4`, warmup 5%, HF Hub checkpoint mirror every 250 steps).
    - Evaluate `M1` on `val_syn_18x` and `PAB2025` (real).
 3. **Train `M2` (`WiSE-Ortho-DoRA`, Colab L4 or A100 BF16, ~3–4 hrs):**
    - Same schedule + counterfactual batch sampler (each anchor paired with 1 mined visual counterfactual in-batch).
