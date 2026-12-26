@@ -260,13 +260,12 @@ class QwenVLReranker:
         from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
 
         processor = AutoProcessor.from_pretrained(self.model_id, padding_side="left")
-        lm = (
-            Qwen3VLForConditionalGeneration.from_pretrained(
-                self.model_id, dtype=self.dtype
-            )
-            .to(self.device)
-            .eval()
+        lm, info = Qwen3VLForConditionalGeneration.from_pretrained(
+            self.model_id, dtype=self.dtype, output_loading_info=True
         )
+        if info["missing_keys"]:  # transformers would re-initialise these at random without an error
+            raise RuntimeError(f"weights not loaded from {self.model_id}: {list(info['missing_keys'])[:3]} ...")
+        lm = lm.to(self.device).eval()
         vocab = processor.tokenizer.get_vocab()
         if "yes" not in vocab or "no" not in vocab:
             raise KeyError("Tokenizer vocabulary missing required 'yes'/'no' tokens.")

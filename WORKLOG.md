@@ -348,3 +348,19 @@
 - Merged weights = base + (alpha/r)·B·A exactly on all 196 LoRA targets (max diff 0); 429 other tensors identical. On 20 val_syn_18x queries x K10: merged and adapter scores identical; logits much wider than base (GT ~+9.5, others ~-27.5 vs +1.6 / -0.5). z-score fusion unaffected; a softmax/temperature step tuned on base logits (CH-SIA in M4) must be re-tuned.
 - Applied the H100 GPU-preprocessing patch (`chat_inputs(device=)`, `BatchedPointwiseScorer`) locally, not committed: identical logits to the CPU path (max diff 0.0); suite 52 passed, 3 skipped.
 - New HF folder name (no m-numbers): `qwen3-vl-reranker-2b-sft/` (merged model + README + `training/`). First PR attempt got 403 (token lacked the external-PR permission); after the user added it: PR https://huggingface.co/tungnguyenlam/cvaicity-models/discussions/1 (open, 22 files, `model.safetensors` sha256 matches; root README table + tags updated; main untouched until merged).
+
+## 2026-12-26 - M5: hybrid pool + 8B reranker + price ranking; ucc half-B 79.40 -> 88.97 mAP (PAB2026 file ready, not submitted)
+- Method: (1) pool = 0.6 z(M2) + 0.4 z(Qwen3-VL-Embedding-8B, zero-shot), top-50; (2) Qwen3-VL-Reranker-8B, M3 instruct, 768 px, w 0.9; (3) + 0.5 z(2B reranker) on the top-10; (4) price ranking (`src/assignment/price_rank.py`): dual price of "one image, at most one query" subtracted from every candidate, then CH-SIA for rank 1.
+- ucc 1,500 q, choices on half A, half-B mAP: team M4 (K20) 79.40 -> pool only 70.64 -> +8B 83.78 -> +2B 85.15 -> +CH-SIA 88.75 -> +price **88.97** (R@1 83.07). M5 vs M4 +9.56, 95% CI [+7.42, +11.78]. M4 baseline reproduced: 79.43 vs 79.44 logged.
+- Retrieval, 5,320 q: M2 mAP 57.77 / R@50 95.98; Qwen 62.91 / 96.60; fused 68.94 / 98.70 (0.5/0.5). K50 vs K20: +1.34 [+0.67, +2.07].
+- Repeated selection on 20 random splits: 2B on top of 8B helps in 20/20 (+0.93 mean).
+- Price ranking vs CH-SIA: +0.99 [+0.47, +1.54] with 2B scores (5,320 q, K10), but only +0.22 [-0.13, +0.56] on top of 8B+2B: not significant there.
+- Ruled out: second 8B pass with Qwen's official instruction on the top-10 (0 gain over 20 splits).
+- Speed: prefix KV cache (query part once per query; mean |diff| 0.03 logit vs `score_batch`) and length-bucketed chunks (padding efficiency 0.38 -> 0.85) roughly double the reranking throughput.
+- Bug caught: `Qwen3VLModel.from_pretrained` on the embedding checkpoint matched 0/749 keys and silently random-initialised; missing keys are now fatal in `embed_qwen3vl.py` and `QwenVLReranker.load`.
+- No PAB2025 test labels, no PAB2026 outputs and no server scores were used for any choice.
+- Open: ucc gains will shrink on PAB2026 (M4 already 92.6-93.0). Joint assignment over all test queries (M4 and M5) may count as the "post-processing adjustment" the track rules forbid; ask the organisers before any award claim.
+
+## 2026-12-26 - PAB2026 server: M5_8B_2B_price 96.17 (new best)
+- `sub_m5_final` (M5 config above, no change): **mAP 96.17 / R@1 93.88 / R@5 98.89 / R@10 99.44**. vs M4_base_K50 (93.01 / 89.48 / 97.37 / 97.98): +3.16 mAP, +4.40 R@1. vs M4_zoom_K50 (93.80): +2.37 mAP.
+- The gain is smaller than on ucc (+9.56 half B vs M4 K20), as expected.
