@@ -140,8 +140,8 @@ def detect(args: argparse.Namespace) -> None:
 class CropSource:
     """Picklable gallery-id -> zoomed person crop (upscaled so the long side is ``max_side``)."""
 
-    def __init__(self, source: Any, boxes: dict[str, list[int]], max_side: int) -> None:
-        self.source, self.boxes, self.max_side = source, boxes, max_side
+    def __init__(self, source: Any, boxes: dict[str, list[int]], max_side: int, upscale: bool = True) -> None:
+        self.source, self.boxes, self.max_side, self.upscale = source, boxes, max_side, upscale
 
     def __call__(self, gid: str):
         from PIL import Image
@@ -150,6 +150,9 @@ class CropSource:
         # box None = the whole image (view "full": upscaling only)
         if self.boxes[gid] is not None:
             im = im.crop(tuple(self.boxes[gid]))
+        # view "base": the image as rerank_stage2.py sees it (the reranker only downsizes)
+        if not self.upscale:
+            return im
         s = self.max_side / max(im.size)
         return im.resize((max(1, round(im.width * s)), max(1, round(im.height * s))), Image.BICUBIC)
 
@@ -168,7 +171,7 @@ def score(args: argparse.Namespace) -> None:
             raise SystemExit("--view person needs --det (output of detect)")
         boxes = crops_from(args)
     else:
-        # view "full": every top-K image, whole frame, upscaled to --max-side
+        # view "full": every top-K image, whole frame, upscaled to --max-side; "base": no upscaling (plain cache)
         boxes = {c["gallery_id"]: None for r in recs for c in r["candidates"][: args.top_k]}
     cache = RerankScoreCache(args.cache)
     pairs, total = [], 0
@@ -190,7 +193,7 @@ def score(args: argparse.Namespace) -> None:
     rr = QwenVLReranker(model_id=args.model, dtype=dtype, device=dev, max_side=args.max_side)
     rr_cpu = QwenVLReranker(model_id=args.model, device="cpu", max_side=args.max_side)
     rr_cpu.prepare_inputs(["x"], [Image.new("RGB", (64, 64))])  # load the processor before forking
-    source = CropSource(ImageSource(args.images), boxes, args.max_side)
+    source = CropSource(ImageSource(args.images), boxes, args.max_side, upscale=args.view != "base")
     dl = DataLoader(PairBatches(pairs, args.bs, source, rr_cpu), batch_size=None, shuffle=False,
                     num_workers=args.workers, prefetch_factor=4 if args.workers else None)
     rr.load()
@@ -330,8 +333,9 @@ def main() -> None:
     s.add_argument("--cands", required=True)
     s.add_argument("--top-k", type=int, default=20)
     s.add_argument("--images", required=True)
-    s.add_argument("--view", default="person", choices=("person", "full"),
-                   help="person: zoomed crop around the detected people; full: the whole image upscaled to --max-side.")
+    s.add_argument("--view", default="person", choices=("person", "full", "base"),
+                   help="person: zoomed crop around the detected people; full: the whole image upscaled to --max-side; "
+                        "base: the whole image, downsized only (same as rerank_stage2.py, for extra plain pairs).")
     s.add_argument("--det", default=None, help="detect output (view person).")
     s.add_argument("--cache", required=True, help="Crop-logit JSONL cache (separate from the full-image cache).")
     s.add_argument("--model", default="Qwen/Qwen3-VL-Reranker-2B")
