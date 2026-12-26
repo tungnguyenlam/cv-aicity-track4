@@ -349,18 +349,68 @@
 - Applied the H100 GPU-preprocessing patch (`chat_inputs(device=)`, `BatchedPointwiseScorer`) locally, not committed: identical logits to the CPU path (max diff 0.0); suite 52 passed, 3 skipped.
 - New HF folder name (no m-numbers): `qwen3-vl-reranker-2b-sft/` (merged model + README + `training/`). First PR attempt got 403 (token lacked the external-PR permission); after the user added it: PR https://huggingface.co/tungnguyenlam/cvaicity-models/discussions/1 (open, 22 files, `model.safetensors` sha256 matches; root README table + tags updated; main untouched until merged).
 
-## 2026-12-26 - M5: hybrid pool + 8B reranker + price ranking; ucc half-B 79.40 -> 88.97 mAP (PAB2026 file ready, not submitted)
-- Method: (1) pool = 0.6 z(M2) + 0.4 z(Qwen3-VL-Embedding-8B, zero-shot), top-50; (2) Qwen3-VL-Reranker-8B, M3 instruct, 768 px, w 0.9; (3) + 0.5 z(2B reranker) on the top-10; (4) price ranking (`src/assignment/price_rank.py`): dual price of "one image, at most one query" subtracted from every candidate, then CH-SIA for rank 1.
-- ucc 1,500 q, choices on half A, half-B mAP: team M4 (K20) 79.40 -> pool only 70.64 -> +8B 83.78 -> +2B 85.15 -> +CH-SIA 88.75 -> +price **88.97** (R@1 83.07). M5 vs M4 +9.56, 95% CI [+7.42, +11.78]. M4 baseline reproduced: 79.43 vs 79.44 logged.
-- Retrieval, 5,320 q: M2 mAP 57.77 / R@50 95.98; Qwen 62.91 / 96.60; fused 68.94 / 98.70 (0.5/0.5). K50 vs K20: +1.34 [+0.67, +2.07].
-- Repeated selection on 20 random splits: 2B on top of 8B helps in 20/20 (+0.93 mean).
-- Price ranking vs CH-SIA: +0.99 [+0.47, +1.54] with 2B scores (5,320 q, K10), but only +0.22 [-0.13, +0.56] on top of 8B+2B: not significant there.
-- Ruled out: second 8B pass with Qwen's official instruction on the top-10 (0 gain over 20 splits).
-- Speed: prefix KV cache (query part once per query; mean |diff| 0.03 logit vs `score_batch`) and length-bucketed chunks (padding efficiency 0.38 -> 0.85) roughly double the reranking throughput.
-- Bug caught: `Qwen3VLModel.from_pretrained` on the embedding checkpoint matched 0/749 keys and silently random-initialised; missing keys are now fatal in `embed_qwen3vl.py` and `QwenVLReranker.load`.
-- No PAB2025 test labels, no PAB2026 outputs and no server scores were used for any choice.
-- Open: ucc gains will shrink on PAB2026 (M4 already 92.6-93.0). Joint assignment over all test queries (M4 and M5) may count as the "post-processing adjustment" the track rules forbid; ask the organisers before any award claim.
+## 2026-12-26 - M5: larger models in both stages; ucc 79.40 -> 88.97 mAP
+Words used in the M5 and M6 entries: "8B" and "2B" are Qwen3-VL-Reranker-8B and -2B. `ucc` is 1,500 labelled queries on real CCTV frames: settings are chosen on half A, results are reported on half B. `[a, b]` is a 95% confidence interval; if it contains 0, the change may be noise.
 
-## 2026-12-26 - PAB2026 server: M5_8B_2B_price 96.17 (new best)
-- `sub_m5_final` (M5 config above, no change): **mAP 96.17 / R@1 93.88 / R@5 98.89 / R@10 99.44**. vs M4_base_K50 (93.01 / 89.48 / 97.37 / 97.98): +3.16 mAP, +4.40 R@1. vs M4_zoom_K50 (93.80): +2.37 mAP.
-- The gain is smaller than on ucc (+9.56 half B vs M4 K20), as expected.
+How M5 ranks images for one query (scores are z-scored per query before they are added):
+1. Shortlist 50 images with 0.6 x M2 + 0.4 x Qwen3-VL-Embedding-8B (used as released, no training).
+2. The 8B reranker scores all 50 at 768 px. Its score weighs 0.9, the shortlist score 0.1.
+3. The 2B reranker scores the best 10 again; its score is added with weight 0.5.
+4. Each image can answer only one query. An image wanted by several queries gets a "price" that lowers its score for all of them (`src/assignment/price_rank.py`); then CH-SIA, the matching step of M4, sets rank 1.
+
+| Steps used (ucc half B) | mAP | R@1 |
+|---|---|---|
+| Team M4 (K20), for comparison | 79.40 | 71.87 |
+| 1 | 70.64 | 56.40 |
+| 1 + 2 | 83.78 | 74.67 |
+| 1 + 2 + 3 | 85.15 | 76.93 |
+| 1 + 2 + 3 + CH-SIA | 88.75 | 83.20 |
+| 1 + 2 + 3 + prices + CH-SIA = **M5** | **88.97** | 83.07 |
+
+- M5 vs M4: +9.56 [+7.42, +11.78]. The price step adds only +0.22 [-0.13, +0.56], so its benefit is not proven here.
+- The two shortlist models complement each other: the correct image is in the top 50 for 95.98% of queries with M2, 96.60% with Qwen, 98.70% with both (5,320 queries, equal weights).
+- No gain, dropped: a second 8B pass with Qwen's official instruction.
+- Bug fixed: the embedding model once loaded with random weights and no error (0 of 749 weight names matched). Missing weights now stop the run.
+- Not used for any choice: PAB2025 test labels, PAB2026 predictions, server scores.
+- Open question for the organisers: M4 and M5 match images over all test queries at once. This may count as the forbidden "post-processing adjustment".
+
+## 2026-12-26 - M5 on the server: 96.17 mAP, new best; what it still gets wrong
+
+| Submission | mAP | R@1 | R@5 | R@10 |
+|---|---|---|---|---|
+| M4_base_K50 | 93.01 | 89.48 | 97.37 | 97.98 |
+| M4_zoom_K50 | 93.80 | 90.85 | 97.32 | 97.98 |
+| **M5_8B_2B_price** | **96.17** | **93.88** | **98.89** | **99.44** |
+
+- Where the correct image is, out of 1,978 queries: rank 1 for 1,857, ranks 2-5 for 99, ranks 6-10 for 11, lower for 11. So about 73% of the lost mAP comes from picking the wrong image among the top 5. A better shortlist could add at most about 0.6.
+- `ucc` differs from PAB2026: it has 5 near-identical frames per video, PAB2026 has almost none. "One-frame ucc" removes this: keep one frame per video, repeat for each of the 5 frames, average.
+- One-frame ucc ranks the methods in the server's order, but its values are up to about 5 points off: M2 83.52 (server 78.08), M4 K20 90.51 (92.60), M5 96.61 (96.17).
+- On one-frame ucc the 2B step does not help (without it: +0.05 [-0.32, +0.45]). Its earlier gain came from telling frames of the same video apart. CH-SIA still helps (+0.55).
+- A longer shortlist is not worth it: the correct image is in the top 20 / 50 / 100 for 99.47 / 99.87 / 100% of queries.
+- M5 shows when it is unsure: the gap between its two best scores is small. The 15% of queries with the smallest gap hold 87% of the errors that can be fixed inside the top 5.
+- PAB2026 images are small (52% have a longer side under 384 px) and M5 never enlarges them.
+
+## 2026-12-26 - M6: a second look at unsure queries; worse than M5 on the server (96.02)
+- Idea: take the 40% of queries where M5 is least sure and score their top 10 again in two new ways (`scripts/second_look.py`).
+  - Enlarged images: the 8B reranker sees small images scaled up to 768 px.
+  - Reverse captioning: how likely is Qwen3-VL-8B-Instruct to write the query text when it sees the image? (`src/rerank/caption_lik.py`)
+
+| mAP | One-frame ucc | 764 new videos, reworded captions | Server |
+|---|---|---|---|
+| M5 (no 2B step on the new videos) | 96.61 | 97.28 | **96.17** |
+| + enlarged images | 96.90 | 97.99 | not submitted |
+| + both, 2B step removed = M6 | **98.03** | **98.28** | 96.02 |
+
+- Why captions were reworded: 99.7% of ucc captions start like "The image shows ...", but only about 20% of PAB2026 queries do.
+- Both offline tests predicted a clear gain (+1.42 [+0.85, +2.06] and +1.00 [+0.33, +1.75]). On the server M6 lost 13 correct images at rank 1 and gained 10 in the top 5.
+- The cause is not known, because M6 changed two things at once. Removing the 2B step alone changes 77 rank-1 images on PAB2026; M6 changes 157.
+- Main suspect: reverse captioning. It disagrees with the 8B on 37.8% of the unsure PAB2026 queries, but only on 16-22% in the two offline tests. Enlarged images behave alike on both (12-15%).
+- Checked, not the cause: wording (reworded captions are as hard to predict as PAB2026 ones) and difficulty (the hardest ucc queries gained the most).
+- Lessons: change one thing per submission, and compare such disagreement rates with ucc before submitting. A confidence interval says nothing about how different ucc is from PAB2026.
+
+## 2026-12-26 - Decision: stop at M5 (96.17 mAP)
+- M5 is the final method (user decision). The code reproduces the submitted file exactly (`runs/m5/sub_m5_final`). The M6 code stays in the repo as a negative result.
+- Built but not submitted: `runs/m5/sub_m6_m5first` (rank 1 from M5, ranks 2-10 from M6; expected about 96.2-96.3) and `runs/m5/sub_m6_up` (M5 + enlarged images only). The first was designed after seeing server scores, so its score would not be an independent test.
+- Why stop: combining released models no longer gives large gains. What is left is choosing between look-alike images (R@1 93.9, R@10 99.4), which needs a reranker trained on such pairs.
+- Before training one, build a test set that gives the server's order M5 > M6 > M4 > M4 with the fine-tuned 2B. `ucc` was wrong about both M6 and the fine-tuned 2B.
+- Scores, settings and submission files are also on the RunPod volume, in `aicity_t4/runs/m5`.
