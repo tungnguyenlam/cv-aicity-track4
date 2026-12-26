@@ -172,3 +172,71 @@ def test_chunk_plan_covers_every_candidate_once_and_cuts_padding() -> None:
     padded = sum(len(c) * max(lengths[i] for i in c) for c in chunks)
     assert sum(lengths) / padded > 0.75
     assert plan_chunks([580], 190, 100) == [[0]]  # an oversized row still runs alone
+
+
+def test_upscale_enlarges_small_images_only_when_asked() -> None:
+    from PIL import Image
+
+    from src.rerank.qwen_reranker import resize_for_qwen3
+
+    small, large = Image.new("RGB", (320, 240)), Image.new("RGB", (1600, 1200))
+    assert resize_for_qwen3(small, 768).size == (320, 256)
+    assert resize_for_qwen3(small, 768, upscale=True).size == (768, 576)
+    assert resize_for_qwen3(large, 768).size == resize_for_qwen3(large, 768, upscale=True).size == (768, 576)
+
+
+def test_caption_likelihood_matches_one_by_one_forward() -> None:
+    from PIL import Image
+
+    transformers = pytest.importorskip("transformers")
+    from src.rerank.caption_lik import CaptionLikelihood
+    from src.rerank.qwen_reranker import resize_for_qwen3
+
+    rr = _tiny_reranker()
+    torch.manual_seed(0)
+    lm = transformers.Qwen3VLForConditionalGeneration(rr.backbone.config).eval()
+    sc = CaptionLikelihood("tiny", dtype="float32", device="cpu", max_side=256, upscale=True)
+    sc.processor, sc.lm = rr.processor, lm
+    rng = np.random.default_rng(0)
+    ims = [Image.fromarray(rng.integers(0, 255, (h, w, 3), dtype=np.uint8)) for w, h in [(200, 90), (320, 240), (64, 200)]]
+    cap = "A man in a red jacket falls off a bicycle."
+    ref = []
+    for im in ims:  # plain HF call: one unpadded sequence, loss over the caption tokens
+        x = resize_for_qwen3(im, 256, True)
+        text = sc.processor.apply_chat_template(
+            [{"role": "user", "content": [{"type": "image", "image": x}, {"type": "text", "text": sc.prompt}]}],
+            tokenize=False, add_generation_prompt=True)
+        inp = sc.processor(text=[text + cap], images=[x], return_tensors="pt")
+        n = inp["input_ids"].shape[1] - sc.processor(text=[text], images=[x], return_tensors="pt")["input_ids"].shape[1]
+        with torch.no_grad():
+            lp = lm(**inp).logits[0].float().log_softmax(-1)
+        ref.append(sum(float(lp[t - 1, inp["input_ids"][0, t]]) for t in range(inp["input_ids"].shape[1] - n, inp["input_ids"].shape[1])))
+    batch = sc.build(cap, ims)
+    for max_tokens in (10**6, 60):
+        got = sc.score(batch, max_tokens=max_tokens)
+        np.testing.assert_allclose([g["logit"] for g in got], ref, atol=2e-3)
+    assert len(got[0]["tok"]) == n and np.std(ref) > 1e-3
+
+
+def test_dropped_candidates_do_not_influence_the_rest() -> None:
+    from src.rerank.m5 import DROPPED, fused_scores, settle
+
+    rng = np.random.default_rng(0)
+    mats = {"pool": rng.normal(size=(6, 8)), "rr8": rng.normal(size=(6, 8)), "x": rng.normal(size=(6, 8))}
+    mats["x"][0] = np.nan  # a query without a second look
+    cfg = {"w": 0.9, "weights": {"rr8": 1.0}, "refine": {"x": 1.0}, "strength": 1.0, "temp": 0.3, "none_margin": 1.5,
+           "final": True}
+    keep = np.tile(np.arange(8) < 5, (6, 1))
+    s = fused_scores(mats, cfg, keep)
+    np.testing.assert_allclose(s[:, :5], fused_scores({k: v[:, :5] for k, v in mats.items()}, cfg))
+    assert (s[:, 5:] == DROPPED).all()
+    np.testing.assert_allclose(s[0, :5], fused_scores({k: v[:, :5] for k, v in mats.items()}, {**cfg, "refine": {}})[0])
+    order = settle(s, [[f"g{j}" if j < 5 else f"d{i}_{j}" for j in range(8)] for i in range(6)], cfg)
+    assert (np.sort(order[:, :5], 1) == np.arange(5)).all()
+
+
+def test_keep_first_moves_one_candidate_and_keeps_the_rest() -> None:
+    from scripts.second_look import keep_first
+
+    got = keep_first(np.array([[2, 0, 1, 3], [1, 0, 2, 3]]), np.array([[0, 3, 2, 1], [1, 3, 2, 0]]))
+    assert got.tolist() == [[2, 0, 3, 1], [1, 3, 2, 0]]

@@ -13,6 +13,7 @@ import argparse
 import json
 import sys
 import time
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -24,6 +25,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.embed_qwen3vl import load_dataset  # noqa: E402
 from scripts.rerank_stage2 import ImageSource, log  # noqa: E402
+from src.rerank.caption_lik import CaptionLikelihood  # noqa: E402
 from src.rerank.fusion import split_halves  # noqa: E402
 from src.rerank.prefix_reranker import build_query_batch, score_query_batch  # noqa: E402
 from src.rerank.qwen_reranker import DEFAULT_RERANK_INSTRUCT, QwenVLReranker, RerankScoreCache  # noqa: E402
@@ -92,20 +94,21 @@ def pool(a: argparse.Namespace) -> None:
 class QueryBatches(Dataset):
     """One item = one query with its unscored candidates, fully preprocessed in a worker."""
 
-    def __init__(self, todo: list[tuple[str, str, list[str]]], source: ImageSource, rr: QwenVLReranker) -> None:
-        self.todo, self.source, self.rr = todo, source, rr
+    def __init__(self, todo: list[tuple[str, str, list[str]]], source: ImageSource, build) -> None:
+        self.todo, self.source, self.build = todo, source, build
 
     def __len__(self) -> int:
         return len(self.todo)
 
     def __getitem__(self, i: int):
         q, cap, gids = self.todo[i]
-        return q, gids, build_query_batch(self.rr, cap, [self.source(g) for g in gids])
+        return q, gids, self.build(cap, [self.source(g) for g in gids])
 
 
-def make_reranker(model: str, max_side: int, dev: str | None = None, instruct: str | None = None) -> QwenVLReranker:
+def make_reranker(model: str, max_side: int, dev: str | None = None, instruct: str | None = None,
+                  upscale: bool = False) -> QwenVLReranker:
     return QwenVLReranker(model_id=model, dtype="bfloat16", device=dev, max_side=max_side,
-                          instruct=instruct or DEFAULT_RERANK_INSTRUCT)
+                          instruct=instruct or DEFAULT_RERANK_INSTRUCT, upscale=upscale)
 
 
 def check(a: argparse.Namespace) -> None:
@@ -144,8 +147,9 @@ def top(a: argparse.Namespace) -> None:
 
 def score(a: argparse.Namespace) -> None:
     rr = None
-    for job in a.job:  # dataset:cache:k:max_side
+    for job in a.job:  # dataset:cache:k:max_side, "768u" = also upscale smaller images to 768
         name, cache_path, k, side = job.split(":")  # "ucc@top" reads pool_ucc@top.json, images of ucc
+        up, side = side.endswith("u"), int(side.rstrip("u"))
         recs = json.loads((Path(a.out_dir) / f"pool_{name}.json").read_text())["records"]
         if a.limit:
             recs = recs[: a.limit]
@@ -156,21 +160,25 @@ def score(a: argparse.Namespace) -> None:
             if g:
                 todo.append((r["query_id"], r["caption_raw"], g))
         n = sum(len(t[2]) for t in todo)
-        log(f"{name}: {len(recs)} queries, {n} pairs to score (k={k}, max_side={side})")
+        log(f"{name}: {len(recs)} queries, {n} pairs to score (k={k}, max_side={side}{', upscaled' if up else ''}, {a.scorer})")
         if not todo:
             continue
-        cpu = make_reranker(a.model, int(side), "cpu", a.instruct)
-        dl = DataLoader(QueryBatches(todo, ImageSource(load_dataset(name.split("@")[0], Path(a.data))["images"]), cpu),
+        if a.scorer == "caption":
+            build = CaptionLikelihood(a.model, device="cpu", max_side=side, upscale=up).build
+        else:
+            build = partial(build_query_batch, make_reranker(a.model, side, "cpu", a.instruct, up))
+        dl = DataLoader(QueryBatches(todo, ImageSource(load_dataset(name.split("@")[0], Path(a.data))["images"]), build),
                         batch_size=None, num_workers=a.workers, prefetch_factor=4 if a.workers else None)
         it = iter(dl)
         if rr is None:
-            rr = make_reranker(a.model, int(side))
+            rr = CaptionLikelihood(a.model) if a.scorer == "caption" else make_reranker(a.model, side)
             rr.load()
+            run = rr.score if a.scorer == "caption" else partial(score_query_batch, rr)
         t0, done = time.time(), 0
         for qi, (q, gids, batch) in enumerate(it):
             while True:
                 try:
-                    res = score_query_batch(rr, batch, max_tokens=a.max_tokens)
+                    res = run(batch, max_tokens=a.max_tokens)
                     break
                 except torch.cuda.OutOfMemoryError:
                     if a.max_tokens < 1500:
@@ -198,7 +206,8 @@ def main() -> None:
     p.add_argument("--checkpoint", default="runs/m2/checkpoint_latest.pt")
     p.add_argument("--model", default=None, help="local reranker folder")
     p.add_argument("--instruct", default=None, help="score: replace the M3 instruction (use a separate cache file)")
-    p.add_argument("--job", action="append", default=[], help="dataset:cache.jsonl:k:max_side")
+    p.add_argument("--scorer", choices=("yesno", "caption"), default="yesno", help="caption: log p(caption | image)")
+    p.add_argument("--job", action="append", default=[], help="dataset:cache.jsonl:k:max_side[u]")
     p.add_argument("--k", type=int, default=50)
     p.add_argument("--n-top", type=int, default=10)
     p.add_argument("--max-side", type=int, default=768)

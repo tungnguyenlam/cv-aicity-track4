@@ -35,12 +35,17 @@ def _sigmoid(logit: float) -> float:
     return float(1.0 / (1.0 + math.exp(-clamped)))
 
 
-def resize_for_qwen3(im: Image.Image, max_side: int = 384) -> Image.Image:
-    """Resize image preserving aspect ratio with sides snapped to multiples of 32."""
+def resize_for_qwen3(im: Image.Image, max_side: int = 384, upscale: bool = False) -> Image.Image:
+    """Resize image preserving aspect ratio with sides snapped to multiples of 32.
+
+    ``upscale`` also enlarges smaller images to ``max_side``: same pixels, but more visual tokens to look at them.
+    """
     w, h = im.size
     if w <= 0 or h <= 0:
         raise ValueError(f"Invalid image dimensions: {(w, h)}")
-    scale = min(1.0, max_side / max(w, h))
+    scale = max_side / max(w, h)
+    if not upscale:
+        scale = min(1.0, scale)
     nw = max(64, int(round(w * scale / 32.0)) * 32)
     nh = max(64, int(round(h * scale / 32.0)) * 32)
     return im.resize((nw, nh))
@@ -205,6 +210,8 @@ class RerankScoreCache:
                 "no_logit": e.get("no_logit"),
                 "model_id": str(e.get("model_id", model_id)),
             }
+            if e.get("tok") is not None:  # per-token log-probabilities of the caption scorer
+                row["tok"] = e["tok"]
             rows.append(row)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("a", encoding="utf-8") as handle:
@@ -229,11 +236,13 @@ class QwenVLReranker:
         backbone: Any = None,
         w_yes: torch.Tensor | None = None,
         w_no: torch.Tensor | None = None,
+        upscale: bool = False,
     ) -> None:
         self.model_id = model_id
         self.device = _resolve_device(device)
         self.dtype = _resolve_dtype(dtype, self.device)
         self.max_side = max_side
+        self.upscale = upscale
         self.instruct = instruct
 
         self.processor = processor
@@ -315,7 +324,7 @@ class QwenVLReranker:
         assert self.w_yes is not None
         assert self.w_no is not None
 
-        im = resize_for_qwen3(_coerce_rgb_image(image_or_path), max_side=self.max_side)
+        im = resize_for_qwen3(_coerce_rgb_image(image_or_path), max_side=self.max_side, upscale=self.upscale)
         msgs = self.build_messages(caption, im)
         inputs = self.processor.apply_chat_template(
             msgs,
@@ -378,7 +387,7 @@ class QwenVLReranker:
             from transformers import AutoProcessor
 
             self.processor = AutoProcessor.from_pretrained(self.model_id, padding_side="left")
-        ims = [resize_for_qwen3(_coerce_rgb_image(im), max_side=self.max_side) for im in images]
+        ims = [resize_for_qwen3(_coerce_rgb_image(im), max_side=self.max_side, upscale=self.upscale) for im in images]
         texts = [
             self.processor.apply_chat_template(
                 self.build_messages(cap, im), tokenize=False, add_generation_prompt=True

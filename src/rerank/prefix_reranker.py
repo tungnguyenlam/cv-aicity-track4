@@ -30,7 +30,7 @@ def build_query_batch(rr: QwenVLReranker, caption: str, images: Sequence[Any]) -
 
         rr.processor = AutoProcessor.from_pretrained(rr.model_id, padding_side="left")
     proc = rr.processor
-    ims = [resize_for_qwen3(_coerce_rgb_image(im), max_side=rr.max_side) for im in images]
+    ims = [resize_for_qwen3(_coerce_rgb_image(im), max_side=rr.max_side, upscale=rr.upscale) for im in images]
     text = proc.apply_chat_template(rr.build_messages(caption, ims[0]), tokenize=False, add_generation_prompt=True)
     out = proc(text=[text] * len(ims), images=ims, padding=False)
     rows = [list(r) for r in out["input_ids"]]

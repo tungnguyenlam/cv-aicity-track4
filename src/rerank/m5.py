@@ -18,7 +18,8 @@ import numpy as np
 
 from src.assignment.chsia import solve_chsia_candidates
 from src.assignment.price_rank import column_index, image_prices
-from src.rerank.fusion import zscore_rows
+
+DROPPED = -50.0  # score of a candidate that is not in the (sub-)gallery
 
 
 def score_matrices(records: Sequence[Mapping[str, Any]], caches: Mapping[str, Mapping], k: int) -> dict[str, np.ndarray]:
@@ -43,13 +44,28 @@ def partial_matrix(records: Sequence[Mapping[str, Any]], cache: Mapping, k: int,
     return out
 
 
-def rank_all(mats: Mapping[str, np.ndarray], ids: Sequence[Sequence[str]], cfg: Mapping[str, Any]) -> np.ndarray:
-    """Candidate positions in final order, ``(Q, k)``."""
-    rr = sum(v * zscore_rows(mats[n]) for n, v in cfg["weights"].items())
-    s = cfg["w"] * zscore_rows(rr) + (1 - cfg["w"]) * zscore_rows(mats["pool"])
+def _z(x: np.ndarray) -> np.ndarray:
+    """Row z-score over the finite entries; NaN entries (and rows without any) become 0."""
+    m = np.isfinite(x)
+    n = np.maximum(m.sum(1, keepdims=True), 1)
+    v = np.where(m, x, 0.0)
+    mu = v.sum(1, keepdims=True) / n
+    sd = np.sqrt((np.where(m, x - mu, 0.0) ** 2).sum(1, keepdims=True) / n)
+    return np.where(m, (v - mu) / (sd + 1e-6), 0.0)
+
+
+def fused_scores(mats: Mapping[str, np.ndarray], cfg: Mapping[str, Any], keep: np.ndarray | None = None) -> np.ndarray:
+    """Pool + reranker + second-pass scores, ``(Q, k)``. Candidates outside ``keep`` do not count and score ``DROPPED``."""
+    cut = (lambda x: x) if keep is None else (lambda x: np.where(keep, x, np.nan))
+    rr = sum(v * _z(cut(mats[n])) for n, v in cfg["weights"].items())
+    s = cfg["w"] * _z(cut(rr)) + (1 - cfg["w"]) * _z(cut(mats["pool"]))
     for name, v in cfg.get("refine", {}).items():
-        x = mats[name]
-        s = s + v * np.nan_to_num((x - np.nanmean(x, 1, keepdims=True)) / (np.nanstd(x, 1, keepdims=True) + 1e-6))
+        s = s + v * _z(cut(mats[name]))
+    return s if keep is None else np.where(keep, s, DROPPED)
+
+
+def settle(s: np.ndarray, ids: Sequence[Sequence[str]], cfg: Mapping[str, Any]) -> np.ndarray:
+    """Candidate positions in final order after price adjustment and the CH-SIA pick, ``(Q, k)``."""
     if cfg.get("strength", 0) > 0 or cfg.get("final"):
         cols, n = column_index(ids)
     if cfg.get("strength", 0) > 0:
@@ -65,6 +81,11 @@ def rank_all(mats: Mapping[str, np.ndarray], ids: Sequence[Sequence[str]], cfg: 
             if p:
                 order[i, 1 : p + 1], order[i, 0] = order[i, :p].copy(), order[i, p]
     return order
+
+
+def rank_all(mats: Mapping[str, np.ndarray], ids: Sequence[Sequence[str]], cfg: Mapping[str, Any]) -> np.ndarray:
+    """Candidate positions in final order, ``(Q, k)``."""
+    return settle(fused_scores(mats, cfg), ids, cfg)
 
 
 def ranks_of(order: np.ndarray, records: Sequence[Mapping[str, Any]], ids: Sequence[Sequence[str]]) -> np.ndarray:
