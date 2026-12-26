@@ -396,3 +396,45 @@
 - Defaults: captioner Qwen3-VL-2B-Instruct (640 px max side, 200 new tokens), embedders Qwen3-Embedding-0.6B and -4B (picked on ucc half A), top-200 fused candidates, reranker K50 unchanged.
 - CPU checks: 3 real ucc captions (content matches the reference captions); embed on them: query 0 -> its own frame 0.70 > sibling 0.62 > other video 0.52; sweep / fuse on full ucc with synthetic embeddings; M2 top-200 dump on CPU (mAP 58.98; top-50 set overlap with the GPU file 0.993, so the notebook checks set overlap, not order). Tests: 53 passed, 3 skipped (test_phase2_models skipped: pyarrow / numpy mismatch in the local env).
 - Not run: captioning at scale (local A40s are all in use by other users). Caption throughput on L4 not measured yet.
+
+## 2026-12-26 - Caption bridge on ucc (Colab L4): Stage 1 +3.6 mAP, but only +0.2 after rerank + CH-SIA at K50
+- Run: `stage1_caption_bridge_colab.ipynb`, captioner Qwen3-VL-2B-Instruct (3 processes, 2.9 img/s summed, 16 GB, 5,320 images in 31 min), embedders Qwen3-Embedding-0.6B / 4B. Half A picked 0.6B, alpha 0.9 (weight of z(M2)).
+- Stage 1, half B: M2 56.87 -> M2+cap 60.46 mAP (+3.59, CI [+2.13, +5.01]); R@1 41.47 -> 45.60, R@50 95.20 -> 96.13. Text only is weak: 32.1 mAP (frame level), 56.9 (video level) vs M2 56.9 / 76.8.
+- Video level (sibling-free, closer to PAB2026): best alpha is lower (0.7): B video mAP 76.79 -> 81.73 (+4.9); frame level prefers 0.9 because captions of sibling frames are near-identical.
+- After the base reranker (384 px), half B dmAP vs M2: M3 K20 +1.03 [+0.03, +2.09], M4 K20 +1.03 [-0.22, +2.25], M3 K50 +0.83 [-0.01, +1.70], M4 K50 +0.22 [-0.68, +1.18] (82.32 -> 82.54). Gate (M4 K50 >= +0.5) not passed; PAB2026 not run. 7,721 new top-50 pairs scored (36.7 ms/pair).
+- Reading: the text channel reaches the final score only through s1 (0.1 of s1, s1 is 0.15 of M3): about 1.5% weight. Its gain is mostly absorbed by K50 reranking. Next (proposed): separate fusion weight for the text channel at M3/M4 (offline on the existing caches, CPU), video-level metrics after rerank; PAB2026 captioning (~3.5 h on L4 at 2.9 img/s) only if that helps.
+
+## 2026-12-26 - Caption bridge: own text weight in the final fusion does not help (ucc, offline)
+- Same candidates (caption-fused top-200, alpha 0.9) and reranker cache; final = w z(rerank) + (1 - w) z(c z(M2) + (1 - c) z(text)), w in 0.5-1.0, c in 0-1, picked on half A; baseline M2 also gets its w picked on half A. Table: `results/caption_bridge_fusion_ucc_2026-12-26.md` (script in scratchpad: cb_ucc_fusion.py).
+- Half-A M4 K50 mAP falls monotonically as the text weight grows (c 1.0 -> 0.0: 82.2 -> 79.3 at w 0.85): once the reranker has scored the pair, the caption channel only adds noise.
+- Best on half A, half B vs M2: M4 K50 +0.56 [-0.61, +1.78] (video level +0.45 [-0.41, +1.34]); M4 K20 +0.74 to +1.63 depending on the c grid; M3 K50 +0.58 [+0.06, +1.20]. The gain comes from the candidate set (recall), not from the score.
+- Reading: captioner (Qwen3-VL-2B-Instruct) and reranker (Qwen3-VL-Reranker-2B) share the backbone family, so the caption carries little the reranker does not already see. Decision (proposed, not run): do not spend ~3.5 L4 hours captioning PAB2026 for an expected <= +0.5 at K50; keep the caption bridge as a reported negative / small-positive result.
+
+## 2026-12-26 - Zoomed-view reranking: code + Colab notebook (next after the caption bridge)
+- Probe (Faster R-CNN COCO on 200 random images each, CPU): PAB2026 gallery median 304 x 214 px, 2 people/img, none in 4%, people union box 35% of the image (median), tallest person 63% of the height; ucc 320 x 240, 1 person, none in 34%, union 15%. `resize_for_qwen3` never upscales, so at 768 px about half of PAB2026 still reaches the reranker at ~70 visual tokens.
+- New `scripts/person_zoom.py`: `detect` (people boxes, resumable), `score` (reranker logit on an upscaled view: `full` = whole image to the max side, `person` = union of people widened 15% to the max side; own cache, `--shard i/n`), `eval` (logit = lam * full + (1 - lam) * view on the top-K; lam and M4 w picked on half A; half-B CI vs the plain pipeline; ucc video-level metrics), `blend` (blended cache for the unchanged `eval_assign.py export`).
+- Notebook `notebooks/person_zoom_colab.ipynb` (gitignored, copy at repo parent): ucc with both views at 768 px for the top-10 (15,000 pairs per view), gate = picked view's M4 K50 half-B CI above 0, then PAB2026 (93.01 candidates and base K50 cache, 19,780 view pairs) -> `M4_zoom_K50`, `SUBMIT = False`.
+- CPU checks: detect + both views on 3 ucc queries (person-crop logits are lower than full-image ones: the crop drops the scene the captions describe; blend weight decides); eval with a synthetic crop cache (lam 1 reproduces M3 K20 76.17 / M4 K20 79.50); blend leaves pairs without a view untouched. Not run on GPU yet.
+
+## 2026-12-26 - Zoomed-view reranking on ucc: full-image upscale helps, person crop does not
+- Colab L4, `scripts/person_zoom.py`, commit 178616e. Second reranker pass on the top-10 per query at 768 long side (upscaled), blended with the base logit. Report: `results/person_zoom_ucc_2026-12-26.md`.
+- View `full`, picked on half A lam 0.5, w 0.8: M4 K50 half B 81.97 -> 83.73 (+1.76 [+0.50, +2.97]), R@1 73.87 -> 76.80; video level +0.42 [-0.24, +1.12]. M3 K20 +2.22 [+0.73, +3.74]. Gains are stable for lam 0.25-0.75.
+- View `person` (crop): no gain (picked lam 0.75, M4 K50 +0.57 [-0.61, +1.66]); lam <= 0.5 hurts by 2-10 points. Losing the scene context costs more than the zoom gains.
+- The sibling-free (video-level) gain is not significant, so the PAB2026 gain may be smaller than on ucc. The upscaled view alone (lam 0) gives +1.25 [-0.25, +2.81]; blending adds a little more, so part of the gain may come from averaging two noisy scores rather than from resolution.
+- PAB2026: 19,780 view pairs, 3 processes, 7.7 pairs/s (43 min). Exported `sub_m4zoom_full_k50` (M4, w 0.8, lam 0.5); top-1 differs from the 93.01 submission on 83 of 1978 queries. Not submitted yet.
+
+## 2026-12-26 - Server: M4_zoom_K50 = 93.8032 (new best, leaderboard rank 14)
+- Submission `sub_m4zoom_full_k50`: M4 K50 with the full-image upscaled view (768) blended into the reranker logit, lam 0.5, w 0.8. Code: `scripts/person_zoom.py`.
+- mAP 93.8032 / R@1 90.8493 / R@5 97.3205, compared with M4_base_K50 93.0137 / 89.4843 / 97.3711: +0.79 mAP, +1.37 R@1, R@5 unchanged. The ucc half-B gain was +1.76 and the video-level gain +0.42, so the server gain sits between them.
+- Leaderboard: teams at rank 11-13 score 94.55-94.78 with R@1 90.5-90.8 (same as ours) but R@5 98.9-99.0 (ours 97.3). The remaining gap is at R@5, i.e. queries whose GT ranks far down, not top-1 precision.
+
+## 2026-12-26 - Confidence-routed deeper reranking: code + Colab notebook (next after the zoom view)
+- Why: at 93.80 our R@1 (90.85) matches leaderboard ranks 11-13, but R@5 is 97.3 vs ~99, and at 93.01 R@10 was only +0.6 over R@5, so the remaining gap is queries whose GT ranks far down (likely outside the reranked M2 top-50). On ucc, M2 puts the GT at ranks 51-100 for 32/1500 queries (2.1 %).
+- Offline check on ucc: label-free signals flag GT > 50. Best plain reranker logit over the top-50 (`maxlg`): AUROC 0.86. M2 score spread rank 1 to rank 50 (`s1gap`): 0.86. Top-1/top-2 logit gap: 0.53, useless. The lowest 20 % by `maxlg` hold 19 of the 32 GT-in-51-100 queries.
+- Method: only the most unsure fraction of queries (rank-based, so it transfers across logit scales) gets ranks 51-100 reranked. M3 / CH-SIA run with a per-query depth. The zoomed view (lam 0.5) is kept; deep pairs that reach a top-10 get it too.
+- Code: `scripts/deep_rerank.py` (extend / todo / view-todo / eval / export). `scripts/person_zoom.py score --view base` = plain image, downsized only; rescoring 6 cached ucc pairs on CPU matched the cache within 0.04 logit. Functional test with fake deep logits: frac 0 reproduces M4 K50 half B 81.97. Tests: 53 passed.
+- Notebook `notebooks/deep_rerank_colab.ipynb` reuses the zoom notebook's Drive caches. ucc: score ranks 51-100 for all queries (~67k pairs at 384 px), then pick signal x fraction x w on half A, half B vs no routing. Gate: CI > 0. Then PAB2026: M2 top-100, picked fraction only, export `M4_deep_K50`.
+
+## 2026-12-26 - Method summary for the team: docs/method.md
+- New `docs/method.md`: pipeline (M2 -> zero-shot reranker + upscaled view -> M3 -> CH-SIA), server score per step, dev protocol (ucc halves, bootstrap CI, sibling bias and video-level mAP), what did not help, the deep-rerank work in progress, and how to reproduce the 93.80 run. Linked from README.
+- `reranker-sft` is 6 commits ahead of `main` and 0 behind, so the merge is a fast-forward.

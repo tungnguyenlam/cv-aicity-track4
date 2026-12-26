@@ -22,6 +22,10 @@
 - Papers: https://arxiv.org/html/2608.17044v1 | https://arxiv.org/abs/2411.17776
 - Dataset Drive folder: (shared privately with the team)
 
+## Method
+
+Pipeline, results per step, evaluation protocol and what did not help: [docs/method.md](docs/method.md).
+
 ## Environment Workflow
 
 | Environment | Use Case | Dataset Source |
