@@ -80,6 +80,8 @@ def main() -> None:
     p.add_argument("--model-id", default=DEFAULT_SIGLIP2_MODEL_ID)
     p.add_argument("--bs", type=int, default=128)
     p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--save-sims", default=None,
+                   help="Also save the full query x gallery M2 score matrix (fp32 .npz with qids / gids; fp16 would create ties), for full-gallery fusion.")
     args = p.parse_args()
 
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -130,6 +132,9 @@ def main() -> None:
 
     cfg = {k: v for k, v in vars(args).items()}
     out.write_text(json.dumps({"dataset": args.dataset, "k": args.k, "config": cfg, "queries": queries}))
+    if args.save_sims:
+        np.savez(args.save_sims, sims=sims.astype(np.float32), qids=np.array(qids), gids=np.array(data["gids"]))
+        log(f"wrote {args.save_sims} {sims.shape}")
     ranks = np.array([q["gt_rank"] for q in queries if q["gt_rank"] is not None], dtype=np.float64)
     if len(ranks):
         log(f"stage1 mAP {100 * np.mean(1 / ranks):.2f}  R@1 {100 * np.mean(ranks <= 1):.2f}  "

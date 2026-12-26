@@ -136,3 +136,20 @@ Candidate files are `{"dataset", "k", "config", "queries": [{query_id, caption, 
 - Keep `runs/<name>/adapter_final/` (about 70 MB) and `merged/` (about 4.3 GB) for the PAB2026 test run.
   Rescoring the PAB2026 test set (768 px) needs the Phase 3-4 M3/M4 scripts, which are not in this repo yet:
   stop after the ucc / val_syn_18x evaluation and report.
+
+## PAB2026 end to end (submission files)
+
+Needs the upstream M3/M4 scripts: merge `origin/main` into this branch first (`git merge origin/main`, no
+conflicts). Then, from the repo root:
+
+```
+bash scripts/pab2026_e2e.sh all        # test files, models, M2 top-50, SFT rerank K50 at 768 px, exports
+```
+
+Steps: `test` (PAB2026 query_text.json, query_index.txt, gallery.zip via the Drive file ids already in
+`scripts/kaggle_exp2_exp3_audit.py`), `fetch` (M2, `tungnguyenlam/cvaicity-models/qwen3-vl-reranker-2b-sft`, and
+the teammate's partial 768 px SFT cache `tungnguyenlam/cvaicity-m3/rerank/pab2026_sft_ms768.jsonl`, whose pairs are
+skipped), `cands` (`predict_pab2026.py`, M2 beta 1, top-50), `rerank` (`rerank_stage2.py --model <sft> --top-k 50
+--max-side 768`), `export` (M3 `w 0.85` and M4 = CH-SIA on the fused z-blend with the 92.60 config: `w 0.7,
+k_assign 10, temp 0.3, slack 3.0`; K20 and K50 each). Outputs: `runs/sub_m3sft_k{20,50}_ms768/answer.zip`,
+`runs/sub_m4sft_k{20,50}_ms768/answer.zip`. Do not submit: the user submits (4 per day).
