@@ -3,9 +3,48 @@
 This page describes the current pipeline, the evidence for each stage and what we tried that did not help. Detailed logs
 are in `WORKLOG.md` (read the newest entries with `grep -n '^## ' WORKLOG.md | tail -20`); reports are in `results/`.
 
-**Current best on the PAB2026 server: `M4_zoom_K50`, mAP 93.80 / R@1 90.85 / R@5 97.32 (general leaderboard rank 14).**
+**Current best on the PAB2026 server: `M5zoom_claims`, mAP 96.74 / R@1 94.59 / R@5 99.19 / R@10 99.49.** It is M5 (below)
+plus two zero-shot additions: upscaled-image views and per-statement verification. The M4 sections further down describe the
+earlier pipeline (best 93.80), which M5 builds on.
 
-## Pipeline at a glance
+## Current pipeline: M5 + zoom + claims
+
+```
+query ──► M2 (SigLIP2 + WiSE-Ortho-DoRA) and Qwen3-VL-Embedding-8B (zero-shot), fused 0.6 / 0.4 ──► top-50
+                                                                   │
+          Qwen3-VL-Reranker-8B scores the top-50 (768 px); the 2B reranker rescores the top-10
+                                                                   │
+          zoom: the top-10 scored again on the upscaled image (small images enlarged to 768 px) by the 8B and the 2B
+                                                                   │
+          claims: the query is split into checkable statements (Qwen3-8B); the 8B scores each on the top-5;
+                  statements are weighted by how much they separate the 5 candidates
+                                                                   │
+          all scores z-scored per query and added; image prices + CH-SIA make the answers one-to-one
+```
+
+| Step | Server mAP | R@1 | R@5 | R@10 | Code |
+|---|---|---|---|---|---|
+| M5: hybrid pool, 8B + 2B rerankers, prices + CH-SIA | 96.17 | 93.88 | 98.89 | 99.44 | `scripts/m5_gpu.py`, `scripts/eval_m5.py`, `src/rerank/m5.py` |
+| M6: second look at unsure queries (not used) | 96.02 | 93.23 | 99.39 | 99.49 | `scripts/second_look.py` |
+| M5 + zoom (upscaled 8B and 2B views on the top-10) | 96.54 | 94.24 | 99.14 | 99.49 | `scripts/local_m5_zoom.sh` |
+| **M5 + zoom + claims** | **96.74** | **94.59** | **99.19** | **99.49** | `scripts/claim_verify.py`, `scripts/local_m5_claims.sh` |
+
+- **Zoom** (weights picked on sibling-free ucc half A): ucc-1f half B +0.48 [-0.05, +1.09]; holdout of 764 unused ucc
+  videos +0.56 [+0.07, +1.12]; rank-1 changes vs M5: 2.5 % on ucc, 3.1 % on PAB2026.
+- **Claims** came from an error analysis of M5_zoom: of 87 remaining rank-1 errors on ucc, 58 have the GT in the
+  top-5, and in 45 % the wrong pick differs from the query in one colour / clothing attribute. Offline the
+  statement score did not help (ucc-1f half B -0.07, holdout -0.33 [-0.65, -0.07]); the server still gave +0.20
+  (21 rank-1 changes). For changes this small, ucc did not predict the server's sign.
+- Both additions are inference only (no training). Reproduce on one 48 GB GPU: `R=<run dir> bash scripts/local_m5_zoom.sh`
+  (~6 h on an A40), then `scripts/local_m5_claims.sh` (~2.5 h).
+- Dev protocol for M5 and later: **ucc-1f** (one frame per video, so no sibling frames, closer to PAB2026), choices
+  on half A of the videos, half B reported with a video-level bootstrap CI, then the frozen choice is checked once on
+  the holdout `ucc@h`. Before submitting, the share of rank-1 changes on PAB2026 is compared with ucc's (M6 changed
+  2-3x more on PAB2026 than on ucc and lost on the server).
+
+## Earlier pipeline (M1-M4)
+
+### Pipeline at a glance
 
 ```
 query caption ──► Stage 1: SigLIP2 + WiSE-Ortho-DoRA (M2) ──► top-50 of 36,773 gallery images
@@ -89,26 +128,22 @@ query caption ──► Stage 1: SigLIP2 + WiSE-Ortho-DoRA (M2) ──► top-50
 | Caption bridge: VLM captions of the gallery + text-text similarity fused into Stage 1 | Stage 1 +3.6 mAP on ucc, only +0.2 [-0.7, +1.2] after rerank + CH-SIA | `results/caption_bridge_fusion_ucc_2026-12-26.md` |
 | Person crop as the second view | see Stage 2 | `results/person_zoom_ucc_2026-12-26.md` |
 | Ops-ColQwen3-4B multi-vector rescoring of the M2 top-N | parked as a baseline, not run | `scripts/stage1_colqwen.py` |
+| M6: second look at the 40 % least sure M5 queries (8B on enlarged images + caption likelihood), 2B pass removed | ucc +1.4, server 96.02 vs 96.17 | WORKLOG 2026-12-26 |
+| M5 with images kept up to 1280 visual tokens | server 95.78 vs 96.17 | server list (`M5_keep1280`) |
 
 Reading of these results: the captioner and the reranker share the Qwen3-VL backbone, so text derived from the image adds
 little after the reranker; synthetic-data SFT moves the reranker away from the real domain.
 
-## In progress: confidence-routed deeper reranking
+## Confidence-routed deeper reranking (M4 era, superseded)
 
-Our R@1 is now level with ranks 11-13 on the leaderboard (90.5-90.8), but their R@5 is ~99 versus our 97.3. The
-remaining gap comes from queries whose ground truth sits far down the list, most likely outside the reranked top-50.
-On ucc, M2 puts the GT at ranks 51-100 for 2.1 % of queries.
+At 93.80 our R@5 was 97.3 vs ~99 for ranks 11-13, so a few % of queries had the GT outside the reranked top-50. A
+label-free "unsure" score (low best reranker logit, AUROC 0.86; flat M2 scores, AUROC 0.86) picked the queries whose
+ranks 51-100 were reranked (`scripts/deep_rerank.py`). Server: `M4_deep_K50` = 94.29 (+0.49 over M4 zoom). M5's hybrid
+pool made it unnecessary: the GT is in its top-50 for 99.87 % of one-frame ucc queries.
 
-- Instead of reranking 100 for everyone (twice the cost and more distractors), a label-free "unsure" score selects
-  the queries to deepen: a low best reranker logit in the top-50 (AUROC 0.86 for "GT outside the top-50" on ucc),
-  flat M2 scores between rank 1 and rank 50 (AUROC 0.86), or both. The top-1 / top-2 gap is useless (0.53).
-- Only the selected fraction of queries gets ranks 51-100 reranked; M3 / CH-SIA run with a per-query depth.
-  The fraction is rank-based, so the value picked on ucc transfers to PAB2026 despite different logit scales.
-- Code: `scripts/deep_rerank.py` (`extend`, `todo`, `view-todo`, `eval`, `export`); extra pairs are scored with
-  `scripts/person_zoom.py score --view base`. Status: implemented and tested offline; ucc and PAB2026 runs pending.
+## Reproducing M4 zoom (93.80)
 
-## Reproducing the current best
-
+For the current best use `scripts/local_m5_zoom.sh` and `scripts/local_m5_claims.sh` (see the top of this page).
 The Colab notebooks live outside git (`notebooks/` is ignored because they contain Drive file ids). Ask a team member for
 a copy. Run order on a Colab L4, each resumable from caches on Drive:
 

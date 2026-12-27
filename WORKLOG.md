@@ -560,3 +560,14 @@ How M5 ranks images for one query (scores are z-scored per query before they are
 - Offline it was -0.07 [-0.33, +0.13] on ucc-1f half B and -0.33 [-0.65, -0.07] on the holdout. ucc disagrees with the server in the other direction this time; M6 was the opposite case (ucc +, server -).
 - Reading: on 21 changed queries a +0.2 can be luck of the test set. ucc captions are almost all "The image shows ...", while PAB2026 queries are written differently; the per-statement check may suit the PAB2026 wording better. Not proven.
 - Lesson: for small, low-change edits (<~1-3 % rank-1 changes), neither ucc-1f nor the holdout predicts the server sign reliably.
+
+## 2026-12-28 - feat/m5-zoom merged into main; docs/method.md updated to the M5 line
+- Merge commit on main: M5 code (Quy's branch), M5 + zoom, claim verification, local run scripts. Only WORKLOG.md conflicted; both sides kept. The claims entry that a failed command had not written was added.
+- Tests on the merged tree: 66 passed, 3 skipped. The auto-merged `src/rerank/qwen_reranker.py` (upscale option from M5 + main's changes) imports for person_zoom, deep_rerank, claim_verify, m5_gpu, second_look.
+- `docs/method.md`:
+  - now leads with M5 + zoom + claims (96.74) and the ucc-1f / holdout protocol;
+  - M6 and keep1280 added to "Tried, did not help";
+  - deep reranking marked as M4-era (94.29, superseded by the hybrid pool).
+- Secret scan of everything merged:
+  - no env/credential files, no `.env` values, no tokens or Drive links added;
+  - pre-existing on main since 2026-12-08: PAB2026 test-file Drive ids in 4 scripts (colab_exp2b_real_test.py, colab_l4_preflight_check.py, kaggle_exp2_exp3_audit.py, pab2026_e2e.sh).
