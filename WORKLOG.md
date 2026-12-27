@@ -414,3 +414,19 @@ How M5 ranks images for one query (scores are z-scored per query before they are
 - Why stop: combining released models no longer gives large gains. What is left is choosing between look-alike images (R@1 93.9, R@10 99.4), which needs a reranker trained on such pairs.
 - Before training one, build a test set that gives the server's order M5 > M6 > M4 > M4 with the fine-tuned 2B. `ucc` was wrong about both M6 and the fine-tuned 2B.
 - Scores, settings and submission files are also on the RunPod volume, in `aicity_t4/runs/m5`.
+
+## 2026-12-26 - M5 + zoom: RunPod runner (no training), not run yet
+- Goal (user): combine M5 (96.17) with the upscaled-view reranking that gave M4 +0.79 on the server (93.01 -> 93.80). One change only vs M5: the top-10 of every query (M5 order) is scored again on the upscaled image ("768u": smaller images enlarged to 768) by the 8B and by the 2B reranker; their weights are picked on ucc-1f half A with M5's own 2B pass kept at its submitted weight. M6 differed: only the unsure 40%, plus caption likelihood, and the 2B pass removed.
+- Code (branch `feat/m5-zoom`, local, from `feat/m5-hybrid-8b-sinkhorn`): `scripts/second_look.py` gets `--pool` (pool tag, so `pool_<d>@doubt.json` of M6 is not overwritten), `--rr2 keep` and the share of rank-1 changes vs M5 (eval on ucc-1f, export on PAB2026; compare them before submitting, the M6 lesson). New `scripts/runpod_m5_zoom.sh`: select (`--frac 1 --pool all`) -> reuse M6's 8B `up768u_*` pairs -> score 8B and 2B views -> eval -> verify on the holdouts `ucc@s` / `ucc@h` (if their first pass exists; `SKIP_H=1` skips) -> export `runs/m5/sub_m5zoom` (not submitted).
+- Checked on a synthetic M5 run dir (same file names and record formats; CPU): select, reuse of M6 pairs, eval with the 2B pass kept, verify, export (valid file). Tests: 66 passed, 3 skipped. Not run on real M5 caches (they are on the RunPod volume).
+- Pairs to score (top-10) for the 2B: ucc 15,000, PAB2026 19,780, the two holdouts ~7,640 each (764 queries); the 8B needs ~60% of these (M6 did the unsure 40%).
+
+## 2026-12-27 - M5 + zoom from scratch: Colab A100 notebook
+- Why: the RunPod runner (`scripts/runpod_m5_zoom.sh`) needs the M5 caches on the RunPod volume; the user wants to run on Colab A100 instead, so M5 is rebuilt end to end there.
+- `notebooks/m5_zoom_colab.ipynb` (local, `notebooks/` is ignored; copy at `/data/hieu/hw/m5_zoom_colab.ipynb`). Same commands as the runner:
+  - M5 rebuild: `m5_gpu.py` m2sims, `embed_qwen3vl.py`, pool (top-50), check, 8B score; `eval_m5.py sweep` (8B only), `m5_gpu.py top`, 2B on the top-10, `eval_m5.py sweep --refine rr2`, export `sub_m5`.
+  - Zoom: `second_look.py select --frac 1 --pool all` (+ holdout `ucc@h`), 8B and 2B at `768u`; `eval --rr2 keep`; `verify` on `ucc@h`; export `sub_m5zoom`.
+- Resumable on Drive (`MyDrive/cvaicity_m5`). The rebuilt M5 can be checked against the submitted file if it is copied to `ref_m5/answer.txt`.
+- Before submitting: the PAB2026 rank-1 change share must be close to the ucc-1f share (M6 lesson).
+- Needs branch `feat/m5-zoom` pushed with the `--pool` / `--rr2` changes to `second_look.py`. Not run yet.
+- Work: 8B ~225k pairs, 2B ~77k pairs, Qwen embedding of ~42k images.

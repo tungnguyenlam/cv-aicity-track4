@@ -5,6 +5,8 @@
     python scripts/second_look.py holdout                         # pool_ucc@h.json: 764 fresh videos (needs rr8_ucc@h.jsonl)
     python scripts/second_look.py verify --datasets ucc@h --scores ...  # frozen config on them (ucc@s: restyle_holdout.py)
     python scripts/second_look.py export --scores up=runs/m5/up768 --scores cap=runs/m5/cap768 --name m6
+    # M5 + zoom: every query (--frac 1 --pool all), upscaled 8B and 2B views, M5's 2B pass kept (scripts/runpod_m5_zoom.sh)
+    python scripts/second_look.py eval --pool all --rr2 keep --scores up8=runs/m5/zoom8_768u --scores up2=runs/m5/zoom2_768u --name m5zoom
 
 ``--scores name=prefix`` reads ``<prefix>_ucc.jsonl`` / ``<prefix>_pab2026.jsonl``.
 
@@ -105,7 +107,7 @@ def select(a: argparse.Namespace) -> None:
             doubt[g[np.argsort(gap[g], kind="stable")[: round(a.frac * len(g))]]] = True
         recs = [{**r, "candidates": [r["candidates"][j] for j in order[i] if d.keep[i, j]][: a.n_top]}
                 for i, r in enumerate(d.recs) if doubt[i]]
-        Path(a.out_dir, f"pool_{name}@doubt.json").write_text(
+        Path(a.out_dir, f"pool_{name}@{a.pool}.json").write_text(
             json.dumps({"meta": {"frac": a.frac, "n_top": a.n_top}, "records": recs}))
         msg = f"{name}: {len(recs)}/{len(d.recs)} queries, {sum(len(r['candidates']) for r in recs)} pairs"
         if name.startswith("ucc"):
@@ -132,7 +134,7 @@ def scorers(a: argparse.Namespace, d: Data) -> list[str]:
     names = []
     for spec in a.scores:
         n, _, prefix = spec.partition("=")
-        d.add(n, d.cache(Path(f"{prefix}_{d.name}.jsonl")), Path(a.out_dir) / f"pool_{d.name}@doubt.json")
+        d.add(n, d.cache(Path(f"{prefix}_{d.name}.jsonl")), Path(a.out_dir) / f"pool_{d.name}@{a.pool}.json")
         names.append(n)
     return names
 
@@ -187,9 +189,12 @@ def evaluate(a: argparse.Namespace) -> None:
              f"| M5 (submitted) | {metrics(r0)} | | | |"]
     rows = []
 
+    # "keep": the 2B pass keeps the weight M5 was submitted with, so only the new scorers change (one change per test)
+    rr2s = (float(d.cfg.get("refine", {}).get("rr2", 0.0)),) if a.rr2 == "keep" else (0.0, 0.5)
+
     def add(label: str, sets: list[str]) -> None:
         best = None
-        for rr2 in (0.0, 0.5):
+        for rr2 in rr2s:
             for vs in itertools.product(GRID, repeat=len(sets)):
                 cfg = second_cfg(d.cfg, dict(zip(sets, vs)), rr2)
                 r = d.ranks(d.run(cfg)[1])
@@ -207,7 +212,12 @@ def evaluate(a: argparse.Namespace) -> None:
     if len(names) > 1:
         add("+".join(names), names)
     pick = max(rows, key=lambda x: x["A"][0])
-    lines += ["", f"picked on half A: {pick['label']} `{json.dumps(pick['cfg'])}`"]
+    # share of rank-1 changes vs M5: compare with the PAB2026 share printed by export before submitting
+    r1 = d.ranks(d.run(pick["cfg"])[1])
+    o0, o1 = d.run(d.cfg)[1][:, 0], d.run(pick["cfg"])[1][:, 0]
+    lines += ["", f"picked on half A: {pick['label']} `{json.dumps(pick['cfg'])}`",
+              f"rank-1 changed vs M5 on {100 * np.mean(o0 != o1):.1f}% of ucc-1f queries "
+              f"(better {int((r1 < r0).sum())}, worse {int((r1 > r0).sum())})"]
     out = Path(a.out_dir)
     (out / f"{a.name}_report.md").write_text("\n".join(lines) + "\n")
     (out / f"{a.name}_config.json").write_text(json.dumps({"k": d.k, "cfg": pick["cfg"], "rows": rows}, indent=1))
@@ -239,6 +249,7 @@ def export(a: argparse.Namespace) -> None:
     _, zp = export_submission(ranking, a.query_index, dst, topk=10)
     rep = validate_submission(zp, a.query_index)
     rep.update(unique_top1=len({v[0] for v in ranking.values()}), top1_changed_vs_m5=int((base[:, 0] != order[:, 0]).sum()),
+               top1_changed_vs_m5_pct=round(100 * float(np.mean(base[:, 0] != order[:, 0])), 1),
                config=cfg, scores=a.scores, keep_m5_first=a.keep_m5_first)
     (dst / "predict_report.json").write_text(json.dumps(rep, indent=2))
     print(json.dumps(rep, indent=2))
@@ -250,7 +261,10 @@ def main() -> None:
     p.add_argument("--data", default="data")
     p.add_argument("--out-dir", default="runs/m5")
     p.add_argument("--datasets", default="ucc,pab2026")
-    p.add_argument("--frac", type=float, default=0.4)
+    p.add_argument("--frac", type=float, default=0.4, help="select: share of the least sure queries (1.0 = all)")
+    p.add_argument("--pool", default="doubt", help="pool tag: select writes / scorers read pool_<dataset>@<pool>.json")
+    p.add_argument("--rr2", choices=("grid", "keep"), default="grid",
+                   help="eval: try the 2B pass at 0 and 0.5 (grid) or keep M5's own weight (keep)")
     p.add_argument("--n-top", type=int, default=10)
     p.add_argument("--scores", action="append", default=[], help="name=prefix of the score files")
     p.add_argument("--query-index", default="data/audit/query_index.txt")
