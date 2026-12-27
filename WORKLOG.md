@@ -414,3 +414,12 @@ How M5 ranks images for one query (scores are z-scored per query before they are
 - Why stop: combining released models no longer gives large gains. What is left is choosing between look-alike images (R@1 93.9, R@10 99.4), which needs a reranker trained on such pairs.
 - Before training one, build a test set that gives the server's order M5 > M6 > M4 > M4 with the fine-tuned 2B. `ucc` was wrong about both M6 and the fine-tuned 2B.
 - Scores, settings and submission files are also on the RunPod volume, in `aicity_t4/runs/m5`.
+
+## 2026-12-27 - Design notes: what each branch did, why M5 works, three proposals
+- New `thinking/design_notes_vi.md` (Vietnamese): algorithm, architecture, design decisions and results per branch, one server score table, why M5 fits the data (section 3), three proposals (section 8). Numbers: `python thinking/evidence.py` (CPU, saved scores).
+- Key fact (PAB paper): the 1,978 test images are 989 before / after pairs from the same OOPS! video. Each query has one same-video rival, which is the answer of another query. That is why one-to-one matching helps: on 424 ucc pairs the 8B is right 90.6% per query, 95.5% when the pair is decided jointly.
+- Matching gain on ucc with 0 / 1 / 4 same-video rivals: +0.55 / +2.21 / +4.20 mAP. `ucc-1f` has 0 rivals, PAB2026 has 1: a likely reason why it misjudged M6 (only partly supported so far).
+- Our 768 px limit shrinks 57% of M5's rank-1 images (median 336 visual tokens instead of 693); the reranker's own limit is 1,280 tokens. Zoom does not touch these images.
+- Proposals, not run: (1) rescore the ~3,500 shrunk top-10 pairs at 1280 px; (2) `ucc-2f`, a dev set with one rival, accepted only if it ranks M6 below M5; (3) side-by-side comparison of the top 2 for unsure queries. Fine-tuning the 2B is moved behind these: two teams lost server mAP with it.
+- Found in the code: M1 (`vanilla_dora`) trains with InfoNCE + KL only, although `configs/hf_models.yaml` says it uses counterfactual images. So M1 -> M2 (+1.39 server mAP) mixes the two heads and the counterfactual loss.
+- PAB2026 outputs were used for diagnosis only. The rules forbid using them for model selection or tuning.
