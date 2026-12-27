@@ -430,3 +430,38 @@ How M5 ranks images for one query (scores are z-scored per query before they are
 - Before submitting: the PAB2026 rank-1 change share must be close to the ucc-1f share (M6 lesson).
 - Needs branch `feat/m5-zoom` pushed with the `--pool` / `--rr2` changes to `second_look.py`. Not run yet.
 - Work: 8B ~225k pairs, 2B ~77k pairs, Qwen embedding of ~42k images.
+
+## 2026-12-27 - Server: M5_zoom = 96.54 mAP (new best, +0.37 over M5 96.17)
+- Run on the local A40 (GPU 4), `/data/hieu/hw/m5_run`: M5 rebuilt from scratch, then upscaled views (`768u`) of every query's top-10 scored by the 8B and the 2B. Same commands as `scripts/runpod_m5_zoom.sh`; code snapshot of `feat/m5-zoom`.
+- The rebuilt M5 is not the submitted M5. Pool weight is the same (Qwen 0.4); ucc half B after the 8B is 83.81 vs 83.78. But the config picked on half A is w 0.7 / 2B 0.2 / price temp 0.15, margin 1.5, vs w 0.9 / 2B 0.5. So the server delta mixes the config difference and the zoom.
+- Zoom weights picked on ucc-1f half A: up8 1.0, up2 0.5, M5's 2B pass kept. ucc-1f half B: +0.48 [-0.05, +1.09] (8B alone +0.37, 2B alone +0.20). Rank-1 changed on 2.5 % of ucc-1f queries vs 3.1 % on PAB2026.
+- Submitted at the user's request although the CI touches 0. Server **M5_zoom: mAP 96.54 / R@1 94.24 / R@5 99.14 / R@10 99.49**, vs M5 96.17 / 93.88 / 98.89 / 99.44.
+- Other server rows seen: M5_keep1280 95.78, M4_deep_K50 94.29 (vs M4_zoom 93.80). Quota after this: today 3, total 25.
+- Cost on the A40: 8B ~40 pairs/s at 768 on ucc, ~20 on PAB2026, ~4-7 on upscaled views; whole run ~5.5 h. Holdout (`ucc@h`) verify still running.
+
+## 2026-12-27 - Server: M5_zoom = 96.54 (new best), M5 rebuilt from scratch + upscaled views, local A40
+- Run: `/data/hieu/hw/m5_run` (code snapshot of `feat/m5-zoom` incl. its uncommitted `second_look.py` changes, `run_m5_zoom.sh`, logs), GPU 4, 16:45-22:31. Same commands as `scripts/runpod_m5_zoom.sh`, but M5 rebuilt from scratch (no RunPod caches).
+- Throughput on A40: Qwen3-VL-Embedding-8B 28 img/s (ucc) / 11.5 img/s (PAB2026). 8B reranker: 40 pairs/s (ucc), 20 pairs/s (PAB2026), ~7.5 pairs/s on 768u views. 2B on 768u views: ~8 pairs/s, run in parallel with the 8B on the same GPU.
+- Rebuilt M5 is close but not identical to the submitted one: pool w_qwen 0.4 (same), but `w` 0.7 (orig 0.9), 2B refine 0.2 (orig 0.5), price temp 0.15 / margin 1.5. The picks are near-ties on half A (`w` 0.7 vs 0.9: 82.51 vs 82.43). ucc half B 89.78 (orig 88.97). The submitted M5 config/answer were not available to pin it.
+- Zoom picked on ucc-1f half A: refine `{"rr2": 0.2, "up8": 1.0, "up2": 0.5}`. ucc-1f half B +0.48 [-0.05, +1.09]. Holdout ucc@h (764 unused videos): +0.56 [+0.07, +1.12], 13 better / 4 worse. Rank-1 changed vs M5: ucc-1f 2.5 %, PAB2026 3.1 % (61/1978), so no M6-like shift.
+- Submitted `sub_m5zoom` as **M5_zoom**: **mAP 96.54 / R@1 94.24 / R@5 99.14 / R@10 99.49** vs M5 96.17 / 93.88 / 98.89 / 99.44 (+0.37 mAP). The server delta mixes the zoom views and the rebuilt-M5 config differences.
+- Duplicate submission (my error). The same file was submitted twice by this Claude session: 14:14Z (21:14 Vietnam time) and 14:31Z (21:31). The 14:14Z one came from a parallel branch of the same session, triggered by a background-task notification: it exported `runs/m5/sub_m5zoom_early` from the early ucc config and submitted it. The main branch did not see it and submitted `sub_m5zoom` 17 min later. The two answer.txt files are byte-identical, so one quota was wasted. Rule: run `submit_eval.py --scores` and check for an identical earlier entry before every submission. The machine clock is UTC+8.
+- Also on the server: `M4_deep_K50` = 94.29 (2026-12-26, from another session).
+
+## 2026-12-27 - M5_zoom rank-1 errors on ucc: what is left
+- Script: `/data/hieu/hw/m5_run/analysis/errors.py`; output `errors.json` in the same folder. Uses the submitted M5_zoom config, ucc-1f + holdout ucc@h. In ucc each image has its own caption, so the query is compared with the caption of the wrongly picked image.
+- 87 rank-1 errors: ucc-1f 67/1500, holdout 20/764. The GT is in the top-5 for 58 of them. None picks a frame of the same video. 18 pick another video of the same class.
+- The wrong pick is a look-alike scene: word Jaccard with the query has median 0.35, vs 0.20 for random caption pairs.
+- 39/87 (45 %): the colour words of the wrong pick's caption differ from the query's, e.g. "the other in a dark shirt" vs "white shirt". The reranker misses single-attribute mismatches (who wears what).
+- 32/87: the query has no clothing words (generic scene). Its share among errors is about the same as among all queries (39 %), so these are partly ambiguous captions with little to gain.
+- Queries with digits (time stamps, text) are under-represented among errors: 15 % vs 38 %. On-screen text is not the problem.
+- Heuristic counts on machine-written captions, small sample.
+- Next (proposed, own method): first measure whether the 8B / 2B already reject single-attribute caption edits on ucc images (zero-shot probe). Only if they do not, train an attribute-sensitive scorer with minimal-edit caption negatives on the synthetic train set, and add it like the zoom views (picked on ucc-1f A, checked on the holdout).
+
+## 2026-12-28 - Server: M5zoom_claims = 96.74 (new best) although ucc and the holdout predicted a loss
+- The user asked to submit anyway. Config = the half-A pick among non-zero weights: contrast, cl weight 0.25, on top of M5_zoom.
+- PAB2026 claim scoring: 50,140 pairs, 85.6 min at 9.8 pairs/s on GPU 4. Rank-1 changed vs M5_zoom on 21/1978 (1.1 %; ucc-1f 0.7 %). Checked the server list first: no duplicate.
+- Server: **mAP 96.74 / R@1 94.59 / R@5 99.19 / R@10 99.49** vs M5_zoom 96.54 / 94.24 / 99.14 / 99.49. That is +0.20 mAP, about +7 queries at rank 1.
+- Offline it was -0.07 [-0.33, +0.13] on ucc-1f half B and -0.33 [-0.65, -0.07] on the holdout. ucc disagrees with the server in the other direction this time; M6 was the opposite case (ucc +, server -).
+- Reading: on 21 changed queries a +0.2 can be luck of the test set. ucc captions are almost all "The image shows ...", while PAB2026 queries are written differently; the per-statement check may suit the PAB2026 wording better. Not proven.
+- Lesson: for small, low-change edits (<~1-3 % rank-1 changes), neither ucc-1f nor the holdout predicts the server sign reliably.
