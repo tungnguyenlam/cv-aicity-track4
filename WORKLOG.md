@@ -423,3 +423,9 @@ How M5 ranks images for one query (scores are z-scored per query before they are
 - Proposals, not run: (1) rescore the ~3,500 shrunk top-10 pairs at 1280 px; (2) `ucc-2f`, a dev set with one rival, accepted only if it ranks M6 below M5; (3) side-by-side comparison of the top 2 for unsure queries. Fine-tuning the 2B is moved behind these: two teams lost server mAP with it.
 - Found in the code: M1 (`vanilla_dora`) trains with InfoNCE + KL only, although `configs/hf_models.yaml` says it uses counterfactual images. So M1 -> M2 (+1.39 server mAP) mixes the two heads and the counterfactual loss.
 - PAB2026 outputs were used for diagnosis only. The rules forbid using them for model selection or tuning.
+
+## 2026-12-27 - Workspace conventions and literature review (branch docs/conventions-lit-review)
+- `AGENTS.md` (= `CLAUDE.md`): what lives in `thinking/`, one topic per branch, and a "Working style" list that agents keep up to date from what team members say.
+- `thinking/lit-review/README.md` (Vietnamese): 30 papers, 8 of them on this exact benchmark, each with what it means for us, plus where the papers contradict each other. 7 were read in depth (method and result tables), the rest by abstract and relevant passages.
+- arXiv sources (134 MB) are not in git; run `python thinking/lit-review/fetch_sources.py`.
+- What it changes for M5 is in `thinking/design_notes_vi.md`, sections 3 and 8 (committed on `feat/m5-hybrid-8b-sinkhorn`).

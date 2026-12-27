@@ -1,0 +1,2 @@
+# arXiv sources belong to their authors: fetch them with fetch_sources.py, do not commit them
+/sources/
