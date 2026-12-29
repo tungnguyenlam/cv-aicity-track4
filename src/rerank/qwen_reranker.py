@@ -7,6 +7,7 @@ import copy
 import io
 import json
 import math
+import os
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,21 @@ IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp")
 def _sigmoid(logit: float) -> float:
     clamped = max(-30.0, min(30.0, float(logit)))
     return float(1.0 / (1.0 + math.exp(-clamped)))
+
+
+def int8_kwargs(device: torch.device | str) -> dict[str, Any]:
+    """``LOAD_8BIT=1``: load the language layers in 8 bits so an 8B model fits a 15 GB T4; vision and heads stay fp16."""
+    if os.environ.get("LOAD_8BIT") != "1" or torch.device(device).type != "cuda":
+        return {}
+    from transformers import BitsAndBytesConfig
+
+    return {"device_map": {"": 0},
+            "quantization_config": BitsAndBytesConfig(load_in_8bit=True, llm_int8_skip_modules=["visual", "lm_head"])}
+
+
+def gpu_dtype() -> str:
+    """bf16 where the GPU supports it natively (Ampere and newer), else fp16."""
+    return "bfloat16" if not torch.cuda.is_available() or torch.cuda.get_device_capability()[0] >= 8 else "float16"
 
 
 def resize_for_qwen3(im: Image.Image, max_side: int = 384, upscale: bool = False) -> Image.Image:
@@ -269,12 +285,13 @@ class QwenVLReranker:
         from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
 
         processor = AutoProcessor.from_pretrained(self.model_id, padding_side="left")
+        quant = int8_kwargs(self.device)
         lm, info = Qwen3VLForConditionalGeneration.from_pretrained(
-            self.model_id, dtype=self.dtype, output_loading_info=True
+            self.model_id, dtype=self.dtype, output_loading_info=True, **quant
         )
         if info["missing_keys"]:  # transformers would re-initialise these at random without an error
             raise RuntimeError(f"weights not loaded from {self.model_id}: {list(info['missing_keys'])[:3]} ...")
-        lm = lm.to(self.device).eval()
+        lm = (lm if quant else lm.to(self.device)).eval()
         vocab = processor.tokenizer.get_vocab()
         if "yes" not in vocab or "no" not in vocab:
             raise KeyError("Tokenizer vocabulary missing required 'yes'/'no' tokens.")

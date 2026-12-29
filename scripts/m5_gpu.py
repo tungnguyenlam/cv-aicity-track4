@@ -28,7 +28,7 @@ from scripts.rerank_stage2 import ImageSource, log  # noqa: E402
 from src.rerank.caption_lik import CaptionLikelihood  # noqa: E402
 from src.rerank.fusion import split_halves  # noqa: E402
 from src.rerank.prefix_reranker import build_query_batch, score_query_batch  # noqa: E402
-from src.rerank.qwen_reranker import DEFAULT_RERANK_INSTRUCT, QwenVLReranker, RerankScoreCache  # noqa: E402
+from src.rerank.qwen_reranker import DEFAULT_RERANK_INSTRUCT, QwenVLReranker, RerankScoreCache, gpu_dtype  # noqa: E402
 from src.retrieval.pool import build_pool, fuse_sims, gt_ranks  # noqa: E402
 
 N_DEV = 1500  # ucc queries that get reranked (same block as M3/M4 and the K50 study)
@@ -43,7 +43,7 @@ def m2sims(a: argparse.Namespace) -> None:
     if not todo:
         return
     dev = torch.device("cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu"))
-    enc = Encoder(a.siglip, a.checkpoint, dev, torch.bfloat16 if dev.type == "cuda" else torch.float32)
+    enc = Encoder(a.siglip, a.checkpoint, dev, getattr(torch, gpu_dtype()) if dev.type == "cuda" else torch.float32)
     for name in todo:
         ds = load_dataset(name, Path(a.data))
         src = ImageSource(ds["images"])
@@ -107,7 +107,7 @@ class QueryBatches(Dataset):
 
 def make_reranker(model: str, max_side: int, dev: str | None = None, instruct: str | None = None,
                   upscale: bool = False) -> QwenVLReranker:
-    return QwenVLReranker(model_id=model, dtype="bfloat16", device=dev, max_side=max_side,
+    return QwenVLReranker(model_id=model, dtype=gpu_dtype(), device=dev, max_side=max_side,
                           instruct=instruct or DEFAULT_RERANK_INSTRUCT, upscale=upscale)
 
 
@@ -166,6 +166,9 @@ def score(a: argparse.Namespace) -> None:
         if a.scorer == "caption":
             build = CaptionLikelihood(a.model, device="cpu", max_side=side, upscale=up).build
         else:
+            # import before the workers fork: on some torch/torchao versions the import itself initializes CUDA
+            from transformers import AutoProcessor  # noqa: F401
+
             build = partial(build_query_batch, make_reranker(a.model, side, "cpu", a.instruct, up))
         dl = DataLoader(QueryBatches(todo, ImageSource(load_dataset(name.split("@")[0], Path(a.data))["images"]), build),
                         batch_size=None, num_workers=a.workers, prefetch_factor=4 if a.workers else None)

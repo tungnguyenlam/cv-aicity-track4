@@ -571,3 +571,133 @@ How M5 ranks images for one query (scores are z-scored per query before they are
 - Secret scan of everything merged:
   - no env/credential files, no `.env` values, no tokens or Drive links added;
   - pre-existing on main since 2026-12-08: PAB2026 test-file Drive ids in 4 scripts (colab_exp2b_real_test.py, colab_l4_preflight_check.py, kaggle_exp2_exp3_audit.py, pab2026_e2e.sh).
+
+## 2026-12-27 - Literature review checked; matching rules of the #1 and #3 teams do not beat ours
+- Report: `results/literature_review_check_2026-12-27.md` (sources read, table, limits).
+- Rule (Track 4 FAQ 1): the test set may not be used for validation, even without labels, and its outputs may not be used to choose models, thresholds, ensembles or post-processing. So do not add PAB2026 images as distractors to an offline test, and do not compare disagreement rates on PAB2026 before submitting (the lesson written in the M6 entry). `sub_m6_m5first` was designed after seeing server scores: do not submit it.
+- Matching test on ucc with the 2B scores (384 px), settings picked on half A, half B mAP: ours 77.73, #1's greedy rule 76.71, #3's rule 76.28-76.75; one-frame ucc: ours 85.79, #1 84.72, #3 85.58-85.78. Rules out replacing CH-SIA. Not tested with the 8B scores or the price step.
+- The #3 team scores 98.35 with the same zero-shot 8B reranker as M5. With matching ruled out, the likely differences are its three late-interaction retrievers and its instruction (inference, not tested).
+- The #1 team's final weights give the zero-shot 8B 0.0 and a fine-tuned InternVL3.5-30B 0.7.
+- Proposed, not decided: a rule-compliant offline test (one-frame ucc plus public real distractors; a 36,773-image held-out set from PAB train), then Ops-ColQwen3-4B as an extra first-stage score (`scripts/stage1_colqwen.py`, parked since 2026-12-26) and the #3 instruction, one at a time.
+
+## 2026-12-27 - New real dev set: Ops-ColQwen3-4B helps the first stage (+2.1 mAP before reranking)
+
+- Why: Track 4 rules forbid using the test set for any choice, so M7 choices are made on a new dev set (`scripts/build_real_dev.py`): 1,064 ucc queries (one frame per video) + 1,000 COCO val2017 person queries, 36,000-image gallery (COCO train2017 people as distractors), long side <= 320 px.
+- Current first stage (0.6 M2 + 0.4 Qwen3-VL-Embedding-8B) on all dev: mAP 81.8, R@1 76.0, R@10 92.1, R@50 96.5 (ucc 91.7 / 87.6 / 98.3 / 99.9; COCO 71.2 / 63.6 / 85.5 / 92.8). Ops alone: 75.8 mAP@all.
+- Adding Ops (whole-gallery MaxSim, `scripts/ops_dense.py`; weights picked on half A, reported on half B, bootstrap 95 % CI; `scripts/m7_ops_eval.py`):
+
+| half B | current | with Ops | delta |
+|---|---|---|---|
+| all (1,032) | 81.27 | 83.32 (M2 .3, Qwen .3, Ops .4) | +2.05 [+1.14, +2.94] |
+| ucc (542) | 91.55 | 93.01 | +1.47 [+0.21, +2.77] |
+| COCO (490) | 69.91 | 71.75 | +1.84 [+0.37, +3.36] |
+
+- Re-weighting M2/Qwen without Ops changes nothing (81.29). The gain after the 8B reranker is not known yet; reranking of dev (two prompts, 52,801 pairs each) is running on a Colab L4.
+- Dev embeddings used the 8-bit Qwen model (T4). Colab notes: a VM whose kernel is idle was lost after ~20 min even with a busy GPU, so jobs now run under an attached cell; T4 reports bf16 as supported but only emulates it (fixed in `stage1_colqwen.py`); `m5_gpu.py` imports AutoProcessor before forking workers (torchao initialises CUDA on import).
+
+## 2026-12-27 - Ops-ColQwen dropped: no gain once the 8B reranker runs (dev)
+
+- 8B reranker (current prompt, bf16, 768 px, top 20 of two lists = 52,801 pairs) + CH-SIA on all dev, choice on half A, report on half B (`scripts/m7_eval.py sweep --k 20`; no 2B step):
+
+| half B mAP@10 | ucc | COCO |
+|---|---|---|
+| first stage only | 91.18 | 69.36 |
+| current method | 97.96 | 77.45 |
+| + Ops in first stage (best on A) | 98.03, +0.06 [-0.69, +0.75] | 76.67, -0.78 [-1.90, +0.29] |
+
+- Rules out: Ops-ColQwen as the next step (its +2.1 mAP first-stage gain is already recovered by the reranker). Its PAB2026 run was stopped.
+- ucc dev is near its ceiling (98), while PAB2026 is at 96.17, so small ucc gains are not evidence for the test set.
+- Next: stricter prompt (running), then Pixtral-12B zero-shot on the top 10 (`scripts/pixtral_rerank.py`).
+
+## 2026-12-27 - Stricter reranker prompt (#3 team) gives no gain (dev); enlarged images tested next
+
+- Same dev setup, prompt from `scripts/m7_instruct.txt`, 52,801 pairs. Best mix on half A = 0.75 current + 0.25 strict, w 0.8. Half B vs current method: ucc +0.25 [+0.00, +0.60], COCO -0.00 [-0.62, +0.64]. The same ucc gain comes from w 0.8 without the new prompt, so the prompt is dropped. Output: `runs/m7/sweep_rr8s.txt`.
+- Pixtral-12B zero-shot, 40-query trial (top 10, 8-bit): rank-1 correct 11/21 ucc and 7/17 COCO vs 20/21 and 14/17 for the 8B reranker. Weak alone; full dev run follows at low priority.
+- Next test: the 8B reranker on enlarged images (long side 768) for the 40 % least sure queries (`scripts/m7_up.py`). It helped in both M6 offline tests but was never submitted on its own.
+- Colab: the free T4 was taken back after ~4 h, losing half of the PAB2026 embeddings; `embed_qwen3vl.py` now writes partial files.
+
+## 2026-12-27 - Enlarged images for unsure queries: small gain on dev, chosen for the next submission
+
+- 8B reranker again with images scaled up to 768 px, top 10 of the 40 % least sure queries (826 queries, 8,260 pairs), score added with weight w (`scripts/m7_up.py`, `runs/m7/eval_up.txt`; no 2B step). w = 0.5 picked on half A.
+
+| half B mAP@10 | before | after | delta |
+|---|---|---|---|
+| ucc | 97.96 | 98.14 | +0.18 [-0.38, +0.74] |
+| COCO | 77.45 | 77.91 | +0.47 [-0.46, +1.42] |
+| both | | | +0.32 [-0.19, +0.84] |
+
+- Not significant on half B alone (all queries, including the half used to pick w: COCO +1.38 [+0.64, +2.13], ucc +0.15 [-0.16, +0.47]). The M6 tests also gave gains (96.61 -> 96.90 one-frame ucc, 97.28 -> 97.99 new videos).
+- Decision, fixed before any PAB2026 score was seen: run M5 unchanged on PAB2026 and add only this step with w = 0.5; one submission. Expected gain a few tenths of a point.
+- PAB2026 first stage was recomputed (M2 fp16, Qwen embedding 8-bit on T4), so the shortlist can differ slightly from the submitted M5.
+
+## 2026-12-28 - Server: M5_zoom = 96.54 mAP (new best, hieuclc); keep-1280 px = 95.78
+
+| Submission | mAP | R@1 | R@5 | R@10 |
+|---|---|---|---|---|
+| M5_8B_2B_price | 96.17 | 93.88 | 98.89 | 99.44 |
+| M5_keep1280 (27 Dec 17:25) | 95.78 | 93.23 | 98.69 | 99.44 |
+| **M5_zoom (27 Dec 21:14, sent again 21:31, same score)** | **96.54** | **94.24** | **99.14** | **99.49** |
+
+- Code and plan: `origin/feat/m5-zoom`. Top 10 of every query scored again on enlarged images by the 8B and the 2B, M5 otherwise unchanged. The branch says "not run yet": the chosen weights, the ucc report and the score files are not in git or on HF.
+- The M7 "enlarged images" run (8B only, 40 % of queries) is a smaller version of the same idea, so it will not be submitted. This replaces the 27 Dec decision.
+- keep-1280 is presumably proposal 1 of `origin/feat/m5-hybrid-8b-sinkhorn` (`thinking/design_notes_vi.md` 8.1); not documented in git. It lost 0.39.
+- From the same notes: the 1,978 test images are 989 before/after pairs, so each query has one same-video rival. The M7 dev set has one frame per ucc video, so it does not test that case.
+- Next (proposed): `ucc-2f` (one rival per query) as dev set, then a side-by-side comparison of the top 2 for unsure queries, on top of M5_zoom.
+
+## 2026-12-28 - Plan: dev set with one same-video rival per query (`twin`)
+
+- Why: every test query has one rival image from the same video (published dataset design); our `ucc-1f` and `dev` sets have none and ranked M6 above M5, the server did not. Idea from Quy's design notes (section 8.2).
+- `scripts/build_twin_dev.py`: the two least similar frames of each of the 1,064 ucc videos = 2,128 queries / images, own captions. Pairs fixed before any scoring. 27% of the pairs are near-duplicates (thumbnail similarity > 0.95), reported separately.
+- Rules set before seeing scores: (1) the set is trusted for later choices only if it ranks a rebuilt M6 below M5; (2) a new step is used only if its gain on half B of the videos has a 95% CI above 0.
+- First candidate: `scripts/side_by_side.py`, Qwen3-VL-8B-Instruct sees the best two images together, asked twice with swapped order, added before matching. Evaluation: `scripts/twin_eval.py`. No PAB2026 data involved.
+
+## 2026-12-28 - Side-by-side comparison of the best two images: no gain, not used
+
+- `twin` (2,128 queries, one same-video rival each): first stage 85.04 mAP, + 8B 91.46, + matching 95.64, + 2B pass = M5 **95.83** (R@1 93.66; server 96.17 / 93.88). Rank 1 is the rival for 2.54% of queries.
+- Qwen3-VL-8B-Instruct, both images in one prompt, both orders averaged, enlarged to 768 px: right on 78.8% of the 2,026 pairs that hold the answer; the M5 score order is right on 91.4%. It often prefers the image shown first.
+- Added to M5 (weight from half A): half B -0.09 [-0.42, +0.19] on all queries, -0.09 [-0.42, +0.23] on the 30% least sure. Rule was CI above 0, so it is dropped. Not submitted.
+- 5 pairs of ucc videos are the same video under two names (~1% of queries); left in, all methods are affected equally.
+- Scores: `runs/twin/`. Still running: enlarged images and the M6 check that decides whether `twin` is trusted.
+
+## 2026-12-28 - `twin` fails its trust check: it ranks M6 above M5
+
+- Rule set beforehand: `twin` is trusted only if it ranks a rebuilt M6 below M5, as the server did (96.02 vs 96.17). Result on half B: M6 **+0.85 [+0.20, +1.55]** over M5 (all: +0.50 [+0.04, +0.98]). Failed, so no step is chosen with it.
+- Rules out: the missing same-video rival is not the main reason our dev sets misjudge M6 (Quy's section 8.2 hypothesis). Reverse captioning is the part that gains (+0.61 [+0.14, +1.14] on half B alone). Untested guess: ucc captions are plain model-written text, which flatters a captioning model.
+- Enlarged images (8B, 40% least sure, weight 0.5): half A -0.26, half B +0.59, all +0.17 [-0.12, +0.47]. The set cannot resolve effects of 0.2-0.4 mAP, the size of the zoom gain on the server (+0.37).
+- `M5 + 0.25 up8 + 0.5 cap` is the best row (half B +1.03) but is NOT submitted: chosen on a set that failed its check, and it is close to M6.
+- PAB2026 fallback scoring stopped at 49,050 of 98,900 pairs (resumable, `runs/m7pab/rr8_pab2026.jsonl`): no new step needs it. L4 released, 179 compute units left on that account.
+- Best result stays M5_zoom, 96.54. Full table: `runs/twin/eval.txt`.
+
+## 2026-12-29 - Report v1.4 written, reviewed and rewritten
+
+- New folder `docs/drafts/v1.4/` (v1.3 untouched): `ortho_cas.pdf`, 11 pages with appendix. Headline stays M5_zoom, **96.54** mAP. The statement check (96.74) is reported but not claimed, because it lost on ucc-1f and the holdout. `docs/method.md` still leads with 96.74.
+- Main claim: synthetic training helps the weak SigLIP2 retriever (42.37 -> 78.08) and hurts the released 2B reranker (-0.9 to -1.4 on Test). It rests on one training run.
+- Errors of v1.3 corrected: Real val captions are by Qwen2-VL, not human; SSDC and FaLCon citations; the #3 team uses a zero-shot 8B reranker, not a "29B VLM"; one-to-one matching and DoRA are not new; validation does not rank every system like Test.
+- Review with four reviewers, all findings and their status: `docs/drafts/v1.4/review/PAPER_CHECK_REPORT.md` (Chinese: `_CN.md`).
+- User feedback: the writing was bad. Abstract to conclusion rewritten, results unchanged. The reviewers have not seen the new text.
+- Figure 1: artwork by Gemini, labels and photos added by `figures/make_overview.py`. Real dataset photos at the user's request (2025 test set and UCF-Crime). Check the data terms before pushing or sharing the PDF or `figures/` (the repo is public).
+- Open: four-view frozen SigLIP2 (published 90.89 vs our 42.37) never run; trained reranker saw 384 px but was tested at up to 768 px.
+
+## 2026-12-29 - Report v1.4: five writing-score rounds, levelled off at 7.4-7.6 (goal was 9)
+- A fresh Gemini Helium reviewer scored each version on eight criteria and was not told the goal. Reviews: `docs/drafts/v1.4/review/writing_score_round1.md` to `round5.md`.
+
+| Round | story | clarity | flow | style | concision | terms | results | captions | overall |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | 8 | 6 | 7 | 7 | 8 | 6 | 6 | 6 | 7.0 |
+| 2 | 8 | 7 | 7 | 6 | 8 | 7 | 8 | 7 | 7 |
+| 3 | 8 | 7 | 8 | 8 | 8 | 6 | 8 | 7 | 7.5 |
+| 4 | 8 | 7 | 8 | 8 | 8 | 7 | 8 | 7 | 7.5 |
+| 5 | 8 | 7 | 8 | 7 | 8 | 8 | 8 | 7 | 7.4 |
+
+- Decision: stop scoring. No category reached 9. The text after round 5 (12 pages) has not been scored.
+- Facts corrected against logs and code: the second look (M6) also drops the 2B reranker, and its +1.42 includes the queries used to pick its weights; the 2B enlarged view also changes w (0.7 -> 0.8); the released-model average enters only the KL loss; the full #3 matching rule equals ours on the 2,640-query test (85.78 vs 85.79); released SigLIP2 on the PAB2025 test is 76.89, not 76.90.
+- Claim weakened: "4 of 6 small changes moved Test the wrong way" covers only changes predicted with an interval. Heads, 2B matching and K50 gained about 2.5 each on Real val without one, and all helped Test (+0.41 to +1.58). Section 4.4 now says so.
+
+## 2026-12-29 - Report v1.4: main text rewritten by Gemini Neon, checked by Claude
+
+- User direction: the plain-language rewrite (15 pages, about 7,830 words with LaTeX) was "too non technical and lengthy". New target: normal technical register, concise, some "we". Gemini writes, Claude verifies and judges.
+- Neon and Helium each wrote a full main text from the same fact base and brief (`docs/drafts/v1.4/writer/`). Chose Neon (clearer story). Helium was too clipped and shifted some claims.
+- One revision round: 17 factual or strength corrections plus prose notes (`writer/feedback_neon_1.md`), then 11 small wording fixes by Claude directly in `ortho_cas.tex`, so `writer/neon.tex` is not identical to the final text.
+- Final: 12 pages, about 4,700 words with LaTeX. All numbers, tables, equations, citations and labels match the fact base (script comparison). No quick_check findings.
+- New figures kept: task examples, matching example, gain per step, error cases. Overview stage 2 redrawn (both rerankers run at both sizes). Old Table 2 moved to Appendix B.
+- Review of the rejected plain version, after rebuttal: 8.3/10; the reviewer conceded 5 of 8 objections and 3 partly (`review/writing_score_round6.md`). The final text has not been scored.

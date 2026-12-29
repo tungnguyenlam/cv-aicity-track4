@@ -111,7 +111,10 @@ def score(args: argparse.Namespace) -> None:
         # similarity of a query token is negative, so drop them and store fp16
         return e[e.abs().sum(-1) > 0].to(torch.float16)
 
-    dtype = (torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16) if torch.cuda.is_available() else torch.float32
+    from src.rerank.qwen_reranker import gpu_dtype
+
+    # torch's is_bf16_supported() also says yes to slow emulation (T4)
+    dtype = getattr(torch, gpu_dtype()) if torch.cuda.is_available() else torch.float32
     emb = OpsColQwen3Embedder(model_name=args.model, dims=args.dims, dtype=dtype, attn_implementation=args.attn)
     log(f"loaded {args.model} dims={args.dims} dtype={dtype}")
 
