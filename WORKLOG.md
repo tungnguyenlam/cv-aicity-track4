@@ -701,3 +701,8 @@ How M5 ranks images for one query (scores are z-scored per query before they are
 - Final: 12 pages, about 4,700 words with LaTeX. All numbers, tables, equations, citations and labels match the fact base (script comparison). No quick_check findings.
 - New figures kept: task examples, matching example, gain per step, error cases. Overview stage 2 redrawn (both rerankers run at both sizes). Old Table 2 moved to Appendix B.
 - Review of the rejected plain version, after rebuttal: 8.3/10; the reviewer conceded 5 of 8 objections and 3 partly (`review/writing_score_round6.md`). The final text has not been scored.
+
+## 2026-12-29 - v1.4 source pushed to the public repo; photo figures and compiled PDF stay local
+- Pushed `docs/drafts/v1.4/` without compiled or photo artifacts: `ortho_cas.tex`, `ortho_cas.bib`, the three figure generators (`make_photos.py`, `make_overview.py`, `make_figures.py`), the Gemini input `overview_gen/final_notext.png` + `prompts.md`, and all review/writer notes.
+- Left local (user decision): `icml2026.bst`/`icml2026.sty`, `ortho_cas.pdf`, all six `figures/*.pdf`, and the unused Gemini candidates (`candidate_1-4.png`, `final.png`). The figure PDFs embed real dataset photos (2025 test set, UCC) and the data terms for a public repo are not checked; `.tex` + generators + gated `data/` rebuild every figure.
+- Also pushed: the M7 dev-set scripts (`build_real_dev.py`, `build_twin_dev.py`, `m7.py`, `m7_eval.py`, `m7_ops_eval.py`, `m7_up.py`, `m7_instruct.txt`, `ops_dense.py`, `pixtral_rerank.py`, `side_by_side.py`, `twin_eval.py`, `colab_m7.sh`) and `results/literature_review_check_2026-12-27.md`, which earlier worklog entries reference.

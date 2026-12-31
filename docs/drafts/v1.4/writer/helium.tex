@@ -1,0 +1,308 @@
+\begin{abstract}
+Text-based person anomaly search retrieves the image matching a description such as ``a person in a red shirt is falling on the street''. On the AI City Challenge 2026 Track~4, training pairs are synthetic while evaluation uses real footage, raising two questions: which components to train on synthetic data, and whether validation gains transfer to hidden test labels. Synthetic training improves our retriever by more than 30 points of mean average precision (mAP) on real images. The same training helps our reranker on real validation data yet costs roughly one point on the test set. \method therefore trains only the retriever, keeps released rerankers frozen, and enforces one-to-one matching since no image answers two queries, reaching 96.54 mAP on Test. Validation predicted the large gains reliably, but four of six small changes with confidence intervals reversed sign on Test.
+\end{abstract}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/task.pdf}
+  \vskip -0.05in
+  \caption{The task. \textbf{Left:} synthetic training pair with an appearance-matched counterfactual showing a different action. \textbf{Right:} real test images. The hardest distractor is another frame from the same video. From the 2025 edition \citep{yang2025beyond}. One face is blurred.}
+  \label{fig:task}
+\end{figure*}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/overview.pdf}
+  \vskip -0.05in
+  \caption{Overview of \method. (1)~Trained and released retrievers form a 50-image shortlist ($+$). (2)~Released 8B and 2B rerankers score original images, then the top 10 as an enlarged view. (3)~Image prices and one-to-one matching resolve collisions (dashed arrow). Illustrative photos from the 2025 test set \citep{yang2025beyond} and UCF-Crime \citep{sultani2018ucfcrime}.}
+  \label{fig:pipeline}
+\end{figure*}
+
+\section{Introduction}
+
+Text-based person anomaly search retrieves the image matching a description of a person and an anomalous action \citep{yang2025beyond}. Appearance cues alone fail because the same person may appear seconds earlier in the same scene, before the fall (\cref{fig:task}, right). A retrieval system must therefore distinguish both identity-level appearance and action.
+
+Because real accident and assault footage is scarce and sensitive, the benchmark supplies roughly one million synthetic training pairs and evaluates on real images. That Sim2Real gap leaves two decisions unresolved. First, which components benefit from synthetic supervision is disputed: fine-tuning risks overfitting to rendered appearance, and published entries disagree. \citet{denteh2026smartlab} gain by training an embedding model but lose by training a reranker, whereas the winning entry \citep{xiilab2026prc} trains both. Second, with test labels hidden, it is unclear when proxy real-image gains transfer to Test.
+
+We study both questions inside the standard two-stage pipeline: a bi-encoder \emph{retriever} scanning the full gallery, and a cross-encoder \emph{reranker} scoring each query-image pair jointly. Synthetic training lifts our retriever by over 30 mAP on real images, yet improves our reranker on validation only to hurt it by about one point on Test. The natural rule follows: train the weak component, and keep a strong one as released.
+
+\method applies this rule in three stages (\cref{fig:pipeline}): a trained and a released retriever build a 50-image shortlist, released rerankers reorder it zero-shot, and one-to-one matching resolves collisions across queries. The name denotes its \emph{orthogonal} retriever embeddings and \emph{collision-aware assignment}.
+
+We make three contributions:
+\begin{itemize}
+  \setlength{\itemsep}{1pt}\setlength{\parskip}{0pt}\setlength{\topsep}{1pt}
+  \item \method (96.54 Test mAP) and its step-by-step ablation from the released baseline (\cref{sec:ladder});
+  \item a comparison of synthetic training for the retriever and reranker inside one pipeline (\cref{sec:synthetic});
+  \item evidence that small validation gains fail to predict Test outcomes (\cref{sec:transfer}).
+\end{itemize}
+
+\section{Task and Data}
+\label{sec:data}
+
+\paragraph{Task.} \textbf{Test} pairs 1,978 queries with 36,773 real images, with one relevant image per query. A query scores $1/r$ if its target ranks $r \le 10$ and zero otherwise. Mean average precision (mAP), our primary metric, therefore equals MRR@10; we also report recall (R@$k$). Queries come from 989 unintentional-event videos \citep{epstein2020oops}, each contributing one pre-event and one post-event frame \citep{yang2025beyond}, creating a hard same-video distractor for every query.
+
+\paragraph{Training data.} From 1,013,605 synthetic pairs, we select 200,000 covering every action-scene combination while capping frequent classes (``falling'' drops from 24.7\% to 4.0\%). For 99.2\% of pairs we attach a \emph{counterfactual} image with similar appearance and a different action (\cref{fig:task}, left). One quarter come from 2025 annotations \citep{yang2025beyond}; the rest are nearest different-action images under released SigLIP2 features \citep{tschannen2025siglip2}.
+
+\begin{table}[t]
+  \caption{Evaluation sets. Indented rows are subsets or views of Real val. One-frame Real val averages five 300-query evaluations, one per frame position.}
+  \label{tab:sets}
+  \begin{center}
+  \begin{small}
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}lrrl@{}}
+    \toprule
+    Set & Queries & Images & Main use \\
+    \midrule
+    Test & 1,978 & 36,773 & final scores \\
+    Synthetic val & 1,000 & 18,600 & retriever \\
+    Real val & 5,320 & 5,320 & retriever \\
+    \quad selection half & 750 & 5,320 & choice of settings \\
+    \quad reported half & 750 & 5,320 & reranking, matching \\
+    \quad one-frame & $5\times300$ & 1,064 & later changes \\
+    \quad holdout & 764 & 1,064 & final check \\
+    \quad paired & 2,128 & 2,128 & study of matching \\
+    \bottomrule
+  \end{tabular}
+  \end{small}
+  \end{center}
+  \vskip -0.1in
+\end{table}
+
+\paragraph{Validation data.} We validate on two labeled sets (\cref{tab:sets}); 2025 test images are excluded because all 1,978 reappear in Test's gallery. \textbf{Synthetic val} holds out synthetic pairs at Test's gallery-to-query ratio. \textbf{Real val} contains 5,320 frames from 1,064 UCF-Crime videos \citep{sultani2018ucfcrime} with released Qwen2-VL captions \citep{wang2024qwen2vl,yang2025beyond}, sharing no files with Test. For reranking and matching, we draw 1,500 queries from 300 videos, tuning on alternating videos (\textbf{selection half}) and reporting on the rest (\textbf{reported half}).
+
+With five frames per video, 72\% of Real val images have a near-duplicate versus 1.6\% in Test, so most errors confuse frames from one clip. Three derived views mitigate this. \textbf{One-frame Real val} restricts each of the 1,500 queries to the 1,064 images at its frame position. The \textbf{holdout} applies the same rule to one query from each of the 764 remaining videos for final checks. \textbf{Paired Real val} keeps the two least similar frames per video to mimic Test's pairs. Brackets denote paired-bootstrap 95\% confidence intervals (\cref{app:settings}).
+
+\section{Method}
+\label{sec:method}
+
+To evaluate both Sim2Real training and validation transfer in a realistic pipeline, \method builds a 50-image shortlist, reranks it zero-shot, and resolves rank-1 collisions (\cref{fig:pipeline}). Whenever scores from different models are combined, we first standardize them per query to zero mean and unit variance, denoted $z(\cdot)$.
+
+\subsection{Shortlist: Separating Appearance from Action}
+\label{sec:stage1}
+
+The retriever must rank the correct frame above another frame of the same person and scene performing a different action. Standard contrastive training rarely enforces this, since clothing and background already separate most random in-batch pairs. We split the representation into appearance and action subspaces and apply counterfactual hard negatives only to the latter.
+
+\paragraph{Appearance and action embeddings.} We adapt the last six blocks of SigLIP2 SO400M \citep{tschannen2025siglip2} with DoRA \citep{liu2024dora}, a variant of LoRA \citep{hu2022lora}. Two residual heads project each image or text representation to unit vectors $a$ (appearance) and $c$ (action). Gram--Schmidt projection removes the component of $c$ along $a$ before normalization:
+\begin{equation}
+  \tilde{c} = \norm\!\left(c - \frac{\langle c, a\rangle}{\|a\|_2^2+\epsilon}\, a\right).
+  \label{eq:gs}
+\end{equation}
+Query-image similarity combines both subspaces via a text-conditioned gate $\alpha(T)\in(0,1)$:
+\begin{equation}
+  s(T,I) = \bigl(1-\alpha(T)\bigr)\langle a_T,a_I\rangle + \alpha(T)\,\langle \tilde{c}_T,\tilde{c}_I\rangle .
+  \label{eq:sim}
+\end{equation}
+
+\paragraph{Training loss.} We minimize $\mathcal{L}=\mathcal{L}_{\text{app}}+\lambda_1\mathcal{L}_{\text{act}}+\lambda_2\mathcal{L}_{\text{KL}}$, with full formulas in \cref{app:settings}. The appearance term is a symmetric InfoNCE loss \citep{oord2018cpc} on $a$ that excludes the counterfactual, since it shares the query's appearance. The action term is a contrastive loss on $\tilde{c}$ that includes the counterfactual as a margin-separated hard negative, pushing action cues orthogonal to appearance. The KL term regularizes in-batch rankings toward the released SigLIP2 to limit forgetting.
+
+\paragraph{Text input.} SigLIP2 truncates inputs at 64 tokens, affecting 32\% of Test queries. We split long queries into sentence windows, aggregate scores as $0.7\,\text{mean}+0.3\,\max$, and lowercase inputs for SigLIP2's case-sensitive tokenizer. Together, these changes gain 1.96 mAP on Real val and 4.62 on Synthetic val for the released SigLIP2.
+
+\paragraph{Second retriever.} Complementary retrieval errors justify adding the released Qwen3-VL-Embedding-8B \citep{li2026qwen3vl}. On Real val, top-50 recall is 96.0\% for the trained SigLIP2 and 96.6\% for Qwen, rising to 98.7\% under an equal-weight sum. The final shortlist retains the top 50 images ranked by $0.6\,z(s_{\text{SigLIP2}})+0.4\,z(s_{\text{Qwen}})$.
+
+\subsection{Reranking: Released Models at Two Image Sizes}
+\label{sec:stage2}
+
+Bi-encoder retrievers compress each image independently of the query, losing fine-grained detail. We therefore rerank with released Qwen3-VL-Reranker models \citep{li2026qwen3vl}, scoring each candidate by the logit difference between ``yes'' and ``no''. The 8B reranker evaluates all 50 candidates, and the 2B reranker scores the top 10.
+
+\paragraph{Enlarged view.} Half of the Test images have a longer side of at most 296~px. Because default preprocessing caps images at 768~px without enlarging small ones, half the gallery enters the reranker as at most roughly 70 visual tokens. Both rerankers therefore run a second pass on the top 10 candidates as an enlarged view resized to 768~px.
+
+\paragraph{Combined score.} Each candidate image $j$ for query $q$ receives a fused score:
+\begin{equation}
+  s_{qj} = w\,z(r^{\text{8B}}_{qj}) + (1-w)\,z(p_{qj}) + \sum_{m}\gamma_m\, z(r^{m}_{qj}),
+  \label{eq:fuse}
+\end{equation}
+where $r^{\text{8B}}$ is the 8B score on the original image, $p$ is the shortlist score, and $m$ indexes the three top-10 passes: 2B original, 8B enlarged, and 2B enlarged. Candidates outside the top 10 take zero (the mean of $z$) for those passes. Weights $w$ and $\gamma_m$ are fit on the selection half.
+
+\subsection{Assignment: Resolving Conflicts between Queries}
+\label{sec:stage3}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/matching.pdf}
+  \vskip -0.05in
+  \caption{One-to-one matching fixes a real error on Real val. Both images share a video; numbers show $s_{qj}$ from the 8B system, and green boxes mark ground truth. For clarity, this illustration maximizes summed scores rather than using \cref{eq:cost}. Faces are blurred.}
+  \label{fig:matching}
+\end{figure}
+
+Stages 1 and 2 score each query independently, yet no image answers two queries; whenever two queries pick the same rank-1 image, at least one errs (\cref{fig:matching}). Two steps resolve these collisions without a model or GPU.
+
+\paragraph{Image prices.} Each image $j$ receives a non-negative price $\lambda_j \ge 0$ subtracted from its score across all queries:
+\begin{equation}
+  \tilde{s}_{qj} = s_{qj}-t\lambda_j ,
+  \label{eq:price}
+\end{equation}
+with temperature $t$. Uncontested images retain $\lambda_j = 0$; contested images rise in price until the query with the strongest alternative yields. Formally, $\lambda_j$ are the dual variables of an entropy-regularized matching objective \citep{cuturi2013sinkhorn} capping each image's total assignment at one (\cref{app:settings}).
+
+\paragraph{One-to-one matching.} Using $\tilde{s}$, we select rank~1 for each query by minimizing total assignment cost:
+\begin{equation}
+  C_{qj} = \bigl(1.5-\hat{H}_q\bigr)\bigl(\tilde{s}_q^{\max}-\tilde{s}_{qj}\bigr),
+  \label{eq:cost}
+\end{equation}
+where $\tilde{s}_q^{\max}-\tilde{s}_{qj}$ is the score regret relative to query $q$'s top adjusted candidate, and $\hat{H}_q \in [0,1]$ is the normalized softmax entropy over its top 10 adjusted scores. Confident queries (low $\hat{H}_q$) thus pay a steeper penalty for reassignment. To avoid pushing uncertain queries onto unrelated images, each query may instead retain its favorite image despite a collision at penalty $\Delta_0(1-\hat{H}_q)$ for constant $\Delta_0$. The assigned image moves to rank~1; remaining candidates keep their order.
+
+\section{Experiments}
+\label{sec:experiments}
+
+We evaluate the full pipeline on Test and diagnose individual stages on Real val. Below, a \emph{2B system} pairs the trained retriever with only the 2B reranker. An \emph{8B system} uses both retrievers and the 8B reranker, followed by default by the 2B reranker, image prices, and one-to-one matching. All gains are in mAP points unless noted.
+
+\subsection{Main Results}
+\label{sec:ladder}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/ladder.pdf}
+  \vskip -0.05in
+  \caption{Test mAP progression from released SigLIP2 to \method. Each row adds one step to the row above, except the 8B system below the dashed line starts a new baseline. \Cref{tab:ladder} reports R@1 and R@10.}
+  \label{fig:ladder}
+\end{figure}
+
+\Cref{fig:ladder} traces Test mAP from released SigLIP2 (42.37) to \method (96.54). Two steps drive most of the gain: retriever training with the text-input changes (+34.32) and 2B reranking (+12.94). The appearance and action heads add 1.39 points on Test, 2.52 on Real val, and 2.62 on Synthetic val, though they are coupled with the counterfactual loss and cannot be isolated. One-to-one matching adds 1.58 mAP and 2.98 R@1.
+
+Moving to the 8B system adds 2.37 mAP over the best 2B system. Isolating its parts on the reported half of Real val (\cref{app:parts}), the 8B reranker accounts for most of the gain, lifting shortlist mAP from 70.64 to 83.78. Image prices add only 0.22 $[-0.13, +0.56]$, so their contribution remains unproven.
+
+\begin{table}[t]
+  \caption{Published Test results. ``Joint'' indicates matching across all queries simultaneously. Because training data differ across methods, this comparison is uncontrolled.}
+  \label{tab:prior}
+  \begin{center}
+  \begin{small}
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}lccc@{}}
+    \toprule
+    Method & mAP & R@1 & Joint \\
+    \midrule
+    \citet{yang2025beyond}$^{\dagger}$ & 67.25 & 58.19 & \\
+    \citet{traore2026scout} & 84.25 & 75.63 & \\
+    \citet{nguyen2026actpair}$^{\S}$ & 90.14 & 84.88 & \\
+    \citet{vu2026genai4e} & 90.92 & 85.13 & \\
+    \citet{denteh2026smartlab} & 94.78 & 90.85 & \\
+    \citet{pham2026falcon} & 95.41 & 94.44 & \\
+    2B, top 20, no matching (ours) & 91.02 & 86.35 & \\
+    \midrule
+    \citet{volan2026star}$^{\ddagger}$ & 93.67 & -- & \checkmark \\
+    \citet{phamduy2026protocol} & 98.35 & 97.22 & \checkmark \\
+    \citet{xiilab2026prc} & \textbf{99.30} & \textbf{98.74} & \checkmark \\
+    \method (ours) & 96.54 & 94.24 & \checkmark \\
+    \bottomrule
+  \end{tabular}
+
+  \vskip 0.04in
+  \parbox{0.96\columnwidth}{\footnotesize $^{\dagger}$Measured by \citet{denteh2026smartlab}. $^{\ddagger}$From the challenge overview \citep{tang2026aicity}. $^{\S}$Paper value; the same team reached 93.66 on the final leaderboard.}
+  \end{small}
+  \end{center}
+  \vskip -0.1in
+\end{table}
+
+\Cref{tab:prior} puts \method in context. Submitted after the challenge closed, our entries are unranked, and differing training data make the comparison uncontrolled. Among joint-matching systems, \method trails the top two by 1.81 and 2.76 points; without matching, our scored 2B system (91.02) sits below the top two independent entries. \citet{phamduy2026protocol} reach 98.35 with the same released 8B reranker. Their stricter prompt and three late-interaction retrievers could explain the gap, but analogous variants gave no clear gain on our validation sets (\cref{app:negative}).
+
+\subsection{Synthetic Training Helps the Retriever, Not the Reranker}
+\label{sec:synthetic}
+
+\begin{table}[t]
+  \caption{Effect of synthetic training on mAP. The trained retriever includes the appearance and action heads. Real val uses all 5,320 queries for the retriever and the reported half for the reranker, each at its own best $w$. \Cref{fig:transfer} uses the Test submission's $w$ instead, shifting +1.45 to +0.95.}
+  \label{tab:synthetic}
+  \begin{center}
+  \begin{small}
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}lccr@{}}
+    \toprule
+    & Released & Trained & Change \\
+    \midrule
+    \multicolumn{4}{@{}l}{\emph{Retriever (SigLIP2)}} \\
+    Real val & 26.07 & 57.83 & +31.76 \\
+    Test$^{\dagger}$ & 42.37 & 78.08 & +35.71 \\
+    \midrule
+    \multicolumn{4}{@{}l}{\emph{Reranker (Qwen3-VL-Reranker-2B)}} \\
+    Real val, top 20 & 76.56 & 78.01 & +1.45 \\
+    Real val, top 50 & 78.28 & 80.90 & +2.62 \\
+    Test, top 20 & 91.02 & 89.61 & $-$1.41 \\
+    Test, top 20, matching & 92.60 & 91.54 & $-$1.06 \\
+    Test, top 50, matching$^{\ddagger}$ & 93.01 & 92.08 & $-$0.93 \\
+    \bottomrule
+  \end{tabular}
+
+  \vskip 0.04in
+  \parbox{0.92\columnwidth}{\footnotesize $^{\dagger}$Includes the new text input (\cref{sec:stage1}), which both models already use on Real val. $^{\ddagger}$About 30\% of trained-model scores come from an earlier run (\cref{app:submissions}).}
+  \end{small}
+  \end{center}
+  \vskip -0.1in
+\end{table}
+
+To test whether synthetic training helps the reranker too, we LoRA-tuned Qwen3-VL-Reranker-2B on 60,000 queries from the same 200,000 pairs (one positive, seven hard negatives) and swapped it into the same pipeline (\cref{tab:synthetic}). The components diverge. Our retriever gains over 30 points on Real val (+31.76) and Test (+35.71, including the text-input change and both heads). Our reranker gains on Real val (+1.45, +2.62) yet drops 0.93 to 1.41 points on Test across all three settings. R@5 and R@10 fall under one point, so the loss concentrates in the top few ranks.
+
+Baseline strength is a plausible explanation: the released retriever starts weak and gains heavily from adaptation, whereas the released reranker already orders candidates well and suffers from synthetic domain shift. This experiment does not prove the mechanism, as the models also differ in size, training method, and image resolution, and each was trained once.
+
+Other teams report mixed results. \citet{denteh2026smartlab} observe a 0.23-point drop from fine-tuning an 8B reranker synthetically, whereas \citet{xiilab2026prc} win by ensembling trained rerankers led by a 30B model with zero weight on the released 8B. Our finding therefore concerns replacing a single strong released reranker with a trained copy of itself, not reranker training in general.
+
+\paragraph{Strength of the released retriever.} Baseline strength also shapes the retriever gain. \citet{denteh2026smartlab} report 90.89 Test mAP for a released four-view SigLIP2, 48.52 points above our single-view score; we have not run four-view encoding and cannot explain this gap. Our implementation does not appear to be broken: it reaches 76.89 mAP on 2025 test queries (1,978-image gallery), and our trained retriever (78.08) matches published single retrievers on Test, such as 73 to 78 \citep{pham2026falcon} and 81.7 \citep{nguyen2026actpair}.
+
+\subsection{Matching Separates Frames of the Same Video}
+\label{sec:matching}
+
+One-to-one matching targets the paired before/after frames in Test, modeled by paired Real val. Without matching, the 8B reranker places the wrong frame of the same video at rank~1 for 6.2\% of queries. Matching cuts that rate to 2.9\% and lifts mAP from 91.46 to 95.64, because when one query is unambiguous it claims its frame and leaves the right frame for its partner (\cref{fig:matching}).
+
+The uniqueness constraint matters far more than the cost formula. In a 2B system, the entropy factor in \cref{eq:cost} adds only 0.22 mAP across all of Real val and 0.06 on its first 300 videos. Re-implementing the matching rules of the top two entries on shared 2B scores across 2,640 queries from all Real val videos (\cref{app:matching}), the full rule of \citet{phamduy2026protocol} sits within noise of ours, while that of \citet{xiilab2026prc} trails by 1.07 points $[-1.41, -0.74]$.
+
+\subsection{Small Validation Gains Are Unreliable}
+\label{sec:transfer}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/transfer.pdf}
+  \vskip -0.05in
+  \caption{Small mAP changes predicted on Real val (circles, 95\% CIs) versus measured on Test (diamonds). Four of six reverse sign. Above the dashed line: reported half (750 queries); below: one-frame Real val (1,500 queries for second look, 750 otherwise). Numbers in \cref{app:transfer}.}
+  \label{fig:transfer}
+\end{figure}
+
+The reranker reversal fits a broader pattern. Real val predicts large effects reliably (training the retriever, reranking, and scaling to 8B each gain over three points on Real val and improve Test), but fails on small ones. \Cref{fig:transfer} plots all six changes predicted under three points with confidence intervals and scored on Test: four reversed sign, including two whose intervals excluded zero. Three steps without confidence intervals can still transfer (the two heads, 2B matching, and longer shortlist with matching each gained roughly 2.5 on Real val and 0.41 to 1.58 on Test), yet Real val alone cannot separate real gains from noise.
+
+The sharpest false positive is a \emph{second look} that drops the 2B reranker and rescores the 40\% of queries with the smallest top-two gap using the 8B enlarged view plus the likelihood of the query text given the image under Qwen3-VL-8B-Instruct. It gains 1.42 $[+0.85, +2.06]$ on one-frame Real val and 1.00 $[+0.33, +1.75]$ on the holdout, yet loses 0.15 on Test.
+
+A \emph{statement check} fails the other way. Qwen3-8B \citep{yang2025qwen3} decomposes each query into five or six short statements (such as ``a person in a red shirt is walking''), scored by the 8B reranker on the top 5. This loses 0.07 $[-0.33, +0.13]$ on one-frame Real val and 0.33 $[-0.65, -0.07]$ on the holdout, yet gains 0.20 on Test for our highest score, 96.74 mAP. We report 96.54 as \method because adding a step that fails validation would select it by its Test score.
+
+Because the second look changes several scores at once, its failure remains unexplained. Caption phrasing looks unlikely: 92\% of Real val captions start with ``the image shows'', unlike Test, yet holdout gains persisted after rewriting 80\% in other styles. Missing frame pairs also look unlikely, since paired Real val still prefers it. An untested hypothesis is Qwen-family bias, since a Qwen model wrote Real val's captions and Qwen likelihoods may favor them. Bootstrap intervals miss such shift because they resample within Real val rather than across domains.
+
+\subsection{Most Remaining Errors Are Near Misses}
+\label{sec:errors}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/errors.pdf}
+  \vskip -0.05in
+  \caption{Rank-1 errors of our 8B system on paired Real val, with shortened queries. Only (a) is clearly a model mistake (right clothes, wrong action); in (b) and (c), the query fits both images.}
+  \label{fig:errors}
+\end{figure*}
+
+On Test, \method places the correct image at rank~1 for 1,864 of 1,978 queries, ranks 2 to 5 for 97, ranks 6 to 10 for 7, and outside the top 10 for just 10. With Test labels hidden, we inspect Real val errors instead. \method misses rank~1 on 67 of 1,500 one-frame Real val queries and 20 of 764 holdout queries. For 58 of these 87 errors, the target remains in the top 5. For 39, the chosen image's caption specifies different colors from the query (such as a red jacket instead of a dark one), matching known attribute-binding weaknesses in vision-language models \citep{yuksekgonul2023bow}. \Cref{fig:errors} illustrates additional errors, including ambiguous queries that fit both frames.
+
+\subsection{Computational Cost}
+\label{sec:cost}
+
+Training the retriever takes 2.7~hours and 20.3~GB on one A100. At inference, \method scores 158,240 query-image pairs on Test (118,680 with the 8B model). Including validation sets, which were not timed separately, this runs in roughly 5.5~hours on one 48~GB A40. The 2B system (top-20 shortlist with matching) cuts inference to 39,560 pairs, about 45~minutes and 4.8~GB on one 24~GB L4, while retaining 92.60 mAP.
+
+\section{Limitations}
+\label{sec:limitations}
+
+\paragraph{Matching relies on the benchmark.} One-to-one matching requires the full query batch and assumes no two queries share an answer. Neither holds in live search, where unmatched scores apply; on Test, we measured an unmatched score only for the 2B system (91.02 mAP). Challenge compliance is also ambiguous, as the rules prohibit adjusting post-processing with test outputs \citep{aicity2026faq}. We froze all matching parameters on Real val, yet the assignment step necessarily processes all Test queries jointly.
+
+\paragraph{Test influenced some decisions.} We submitted 16 distinct systems (\cref{app:submissions}). Although we never fit a weight to Test, Test scores shaped four decisions: dropping the trained reranker and the second look after they lost on Test, keeping the enlarged view for the 8B system after it helped a 2B system on Test despite inconclusive one-frame Real val evidence (\cref{app:transfer}), and rejecting paired Real val for model selection after it failed to reproduce a known Test ranking between two systems (\cref{app:settings}).
+
+We also inspected Test inputs directly: query length motivated sentence windows, image resolution motivated the enlarged view, and the low near-duplicate rate motivated one-frame Real val. Before some submissions, we counted how many rank-1 predictions changed. Under a strict reading of the rules, those practices are disallowed, and our later Test scores may be optimistic.
+
+\paragraph{Unisolated effects.} Each model was trained once, and we did not separately ablate the projection in \cref{eq:gs}, the counterfactual loss, or the KL term. Moreover, the trained reranker saw images capped at 384~px during training and Real val versus up to 768~px on Test, a resolution mismatch that may explain part of its drop \citep{touvron2019fixres}. Finally, three steps in \cref{fig:ladder} also alter $w$ in \cref{eq:fuse}, confounding their reported gains: 2B matching (+1.58) and both enlarged views (+0.79 and +0.37).
+
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{Text-based person search.} Prior work matches attribute descriptions to person crops \citep{jiang2023irra}, using synthetic or machine-captioned pairs for pre-training \citep{yang2023aptm,tan2024mllm}. \citet{yang2025beyond} introduce the anomaly-search benchmark used here. Follow-up methods refine training \citep{he2025efficient,nguyen2025hybrid}, disentangle action from appearance \citep{ergasti2026seda,fu2026gradco,zhang2026lightair}, or apply multi-stage verification \citep{xie2026ssdc}. Our dual heads disentangle action inside a bi-encoder retriever, avoiding joint encoding over the full gallery.
+
+\paragraph{Challenge systems.} Most 2026 entries \citep{tang2026aicity} pair retrievers with VLM rerankers \citep{denteh2026smartlab,nguyen2026actpair,pham2026falcon,traore2026scout}. Several, including the top two, enforce one-to-one matching \citep{xiilab2026prc,phamduy2026protocol,volan2026star}, and the winning entry adapts its retriever with DoRA. Rather than claiming novelty for those building blocks, we compare synthetic training across components and test which validation gains survive on Test. In the same vein, \citet{traore2026scout} note misleading internal validation signals.
+
+\paragraph{Reranking and model selection.} Cross-encoder rerankers are standard in text retrieval \citep{gao2021lce} and multimodal retrieval \citep{liu2025lamra}; scoring a match by the answer ``yes'' follows \citet{lin2024vqascore}. Our image prices mitigate hubness in cross-modal retrieval, an issue \citet{bogolin2022qbnorm} address with a stored query bank suitable for live search. Under distribution shift, \citet{gulrajani2021domainbed} show that model selection can dominate outcomes. Model agreement predicts shifted accuracy \citep{baek2022agreement}, but requires test outputs barred by the challenge rules.
+
+\section{Conclusion and Discussion}
+
+Synthetic training lifted a weak retriever by over 30 mAP yet cost a strong reranker roughly one point on Test. We therefore recommend evaluating released models on real data first and adapting only those that fall short. With released rerankers and one-to-one matching, \method reaches 96.54 Test mAP.
+
+Validation warrants equal caution. Real val tracked large gains faithfully but misread several small ones, including the trained reranker and the second look. Once a strong baseline is built, small choices need validation data close to Test; even a small human-captioned real set would have helped more than further tuning.
+
+Most remaining errors confuse frames differing in one attribute or action. Because such pairs are easy to render synthetically, the open question is whether rerankers can learn from them without losing accuracy on real images.

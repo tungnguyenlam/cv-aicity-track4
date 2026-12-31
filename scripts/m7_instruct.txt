@@ -1,0 +1,1 @@
+Rank images for exact text-based person anomaly search. Give highest score only when visible people, clothing, action, object interaction, relations, and scene match. Penalize generic scene-only matches and wrong object/person/action.
